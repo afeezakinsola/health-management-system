@@ -1,64 +1,57 @@
 
-
-
 const express = require("express");
 const router = express.Router();
+
 const auth = require("../middleware/authMiddleware");
 const authorize = require("../middleware/roleMiddleware");
+
 const {
   register,
   login,
   logout,
+  createStaff,
+  setPassword,
   getUsers,
   getUserById,
   updateUser,
-   reactivateUser,
+  reviewCredentials,
+  reactivateUser,
   deleteUser,
 } = require("../controllers/authController");
 
+// --------------------------------------------------
+// PUBLIC AUTHENTICATION ROUTES
+// --------------------------------------------------
 
+/**
+ * @swagger
+ * tags:
+ *   - name: Auth
+ *     description: Staff authentication and account setup
+ *   - name: Staff
+ *     description: Hospital administrator staff management
+ */
 
 /**
  * @swagger
  * /api/v1/auth/register:
  *   post:
  *     summary: Public registration disabled
- *     description: Public registration is disabled. Staff accounts must be activated through a hospital administrator invitation.
+ *     description: Staff accounts can only be created by a hospital administrator through an invitation.
  *     tags: [Auth]
  *     security: []
- *     requestBody:
- *       required: true
- *       content:
- *         application/json:
- *           schema:
- *             type: object
- *             required: [name, email, password, role]
- *             properties:
- *               name: { type: string }
- *               email: { type: string, format: email }
- *               password: { type: string, minLength: 8 }
- *               role: { type: string, enum: [doctor, nurse] }
  *     responses:
- *       201:
- *         description: Account registered.
- *       400:
- *         description: Validation error.
- *       409:
- *         description: Email already registered.
+ *       403:
+ *         description: Public registration is disabled.
  */
-// Public registration is intentionally disabled. Accounts are activated only
-// through a hospital-admin-issued invitation. Keep this route as a clear 403
-// for old clients rather than silently accepting legacy public registrations.
-router.post("/register", (req, res) => res.status(403).json({
-  success: false,
-  message: "Public registration is disabled. Request an invitation from your hospital administrator.",
-}));
+router.post("/register", register);
 
 /**
  * @swagger
  * /api/v1/auth/login:
  *   post:
  *     summary: Log in a staff member
+ *     description: Authenticates an active staff account and returns a JWT.
  *     tags: [Auth]
  *     security: []
  *     requestBody:
@@ -67,41 +60,251 @@ router.post("/register", (req, res) => res.status(403).json({
  *         application/json:
  *           schema:
  *             type: object
- *             required: [email, password]
+ *             required:
+ *               - email
+ *               - password
  *             properties:
- *               email: { type: string, format: email }
- *               password: { type: string }
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: doctor@example.com
+ *               password:
+ *                 type: string
+ *                 example: SecurePassword123!
  *     responses:
  *       200:
- *         description: Login successful; returns a JWT and public user details.
+ *         description: Login successful.
  *       400:
- *         description: Invalid credentials or validation error.
+ *         description: Validation error.
+ *       401:
+ *         description: Invalid credentials.
+ *       403:
+ *         description: Account is inactive.
  */
 router.post("/login", login);
+
+/**
+ * @swagger
+ * /api/v1/auth/set-password:
+ *   post:
+ *     summary: Set password using a staff invitation
+ *     description: Allows an invited staff member to set their password using a valid, single-use invitation token.
+ *     tags: [Auth]
+ *     security: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - token
+ *               - password
+ *             properties:
+ *               token:
+ *                 type: string
+ *                 description: One-time invitation token received by email.
+ *               password:
+ *                 type: string
+ *                 minLength: 8
+ *                 description: Password must contain at least one special character.
+ *     responses:
+ *       200:
+ *         description: Password created. Credential verification is still required.
+ *       400:
+ *         description: Invalid, expired or already-used invitation token.
+ */
+router.post("/set-password", setPassword);
+
+// --------------------------------------------------
+// AUTHENTICATED ROUTES
+// --------------------------------------------------
+
+/**
+ * @swagger
+ * /api/v1/auth/logout:
+ *   post:
+ *     summary: Log out the current staff member
+ *     description: Revokes the current user's existing JWT sessions by incrementing their token version.
+ *     tags: [Auth]
+ *     security:
+ *       - bearerAuth: []
+ *     responses:
+ *       200:
+ *         description: Successfully logged out.
+ *       401:
+ *         description: Unauthorized.
+ */
 router.post("/logout", auth, logout);
+
+// --------------------------------------------------
+// STAFF MANAGEMENT
+// Hospital administrators only
+// --------------------------------------------------
+
+/**
+ * @swagger
+ * /api/v1/auth/users:
+ *   post:
+ *     summary: Create a doctor or nurse account
+ *     description: Creates a staff profile within the administrator's hospital, generates a staff ID and sends a password setup invitation.
+ *     tags: [Staff]
+ *     security:
+ *       - bearerAuth: []
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - firstName
+ *               - lastName
+ *               - email
+ *               - role
+ *             properties:
+ *               firstName:
+ *                 type: string
+ *                 example: John
+ *               lastName:
+ *                 type: string
+ *                 example: Doe
+ *               email:
+ *                 type: string
+ *                 format: email
+ *                 example: john@example.com
+ *               role:
+ *                 type: string
+ *                 enum: [doctor, nurse]
+ *               nin:
+ *                 type: string
+ *                 description: Optional 11-digit Nigerian National Identification Number.
+ *               dob:
+ *                 type: string
+ *                 format: date
+ *               gender:
+ *                 type: string
+ *                 enum: [male, female, other]
+ *               phone:
+ *                 type: string
+ *               address:
+ *                 type: string
+ *               stateOfOrigin:
+ *                 type: string
+ *               lgaOfOrigin:
+ *                 type: string
+ *               institution:
+ *                 type: string
+ *                 description: Institution where the staff member studied.
+ *               qualification:
+ *                 type: string
+ *               graduationYear:
+ *                 type: integer
+ *               specialization:
+ *                 type: string
+ *               professionalBody:
+ *                 type: string
+ *               registrationNumber:
+ *                 type: string
+ *               licenseExpiryDate:
+ *                 type: string
+ *                 format: date
+ *               dateEmployed:
+ *                 type: string
+ *                 format: date
+ *               additionalCertificates:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     name:
+ *                       type: string
+ *                     issuingOrganization:
+ *                       type: string
+ *                     issueDate:
+ *                       type: string
+ *                       format: date
+ *                     expiryDate:
+ *                       type: string
+ *                       format: date
+ *     responses:
+ *       201:
+ *         description: Staff account created and invitation email sent.
+ *       400:
+ *         description: Validation error.
+ *       401:
+ *         description: Unauthorized.
+ *       403:
+ *         description: Administrator or active hospital access required.
+ *       409:
+ *         description: Email address already registered.
+ */
+router.post(
+  "/users",
+  auth,
+  authorize("admin"),
+  createStaff
+);
 
 /**
  * @swagger
  * /api/v1/auth/users:
  *   get:
- *     summary: List all doctor and nurse accounts
+ *     summary: List staff in the current hospital
+ *     description: Returns paginated doctor and nurse accounts belonging only to the administrator's hospital.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
+ *     parameters:
+ *       - in: query
+ *         name: page
+ *         schema:
+ *           type: integer
+ *           default: 1
+ *       - in: query
+ *         name: limit
+ *         schema:
+ *           type: integer
+ *           default: 10
+ *           maximum: 100
+ *       - in: query
+ *         name: search
+ *         schema:
+ *           type: string
+ *         description: Search by name, email or staff ID.
+ *       - in: query
+ *         name: role
+ *         schema:
+ *           type: string
+ *           enum: [doctor, nurse]
+ *       - in: query
+ *         name: status
+ *         schema:
+ *           type: string
+ *           enum: [active, inactive]
  *     responses:
  *       200:
- *         description: Staff list. Password hashes are excluded.
+ *         description: Hospital staff retrieved successfully.
+ *       400:
+ *         description: Invalid query parameters.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Administrator access required.
  */
-router.get("/users", auth, authorize("admin"), getUsers);
+router.get(
+  "/users",
+  auth,
+  authorize("admin"),
+  getUsers
+);
 
 /**
  * @swagger
  * /api/v1/auth/users/{id}:
  *   get:
- *     summary: Get one staff profile
- *     description: Doctors and nurses may view individual staff profiles.
+ *     summary: Get a staff profile
+ *     description: Retrieves a doctor or nurse profile belonging to the administrator's hospital.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -109,19 +312,23 @@ router.get("/users", auth, authorize("admin"), getUsers);
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *     responses:
  *       200:
- *         description: Staff profile retrieved. Password hash is excluded.
+ *         description: Staff profile retrieved.
  *       400:
  *         description: Invalid staff ID.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Administrator access required.
  *       404:
  *         description: Staff member not found.
+ *
  *   patch:
  *     summary: Update a staff profile
- *     description: Hospital administrators only. Only name, email and role can be updated; password updates are not accepted here.
+ *     description: Updates personal and professional profile information. Hospital, staff ID, role and password cannot be changed through this endpoint.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -129,12 +336,56 @@ router.get("/users", auth, authorize("admin"), getUsers);
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *     requestBody:
  *       required: true
  *       content:
  *         application/json:
- *           schema: { $ref: '#/components/schemas/StaffUpdate' }
+ *           schema:
+ *             type: object
+ *             properties:
+ *               firstName:
+ *                 type: string
+ *               lastName:
+ *                 type: string
+ *               email:
+ *                 type: string
+ *                 format: email
+ *               nin:
+ *                 type: string
+ *               dob:
+ *                 type: string
+ *                 format: date
+ *               gender:
+ *                 type: string
+ *                 enum: [male, female, other]
+ *               phone:
+ *                 type: string
+ *               address:
+ *                 type: string
+ *               stateOfOrigin:
+ *                 type: string
+ *               lgaOfOrigin:
+ *                 type: string
+ *               institution:
+ *                 type: string
+ *               qualification:
+ *                 type: string
+ *               graduationYear:
+ *                 type: integer
+ *               specialization:
+ *                 type: string
+ *               professionalBody:
+ *                 type: string
+ *               registrationNumber:
+ *                 type: string
+ *               licenseExpiryDate:
+ *                 type: string
+ *                 format: date
+ *               dateEmployed:
+ *                 type: string
+ *                 format: date
  *     responses:
  *       200:
  *         description: Staff profile updated.
@@ -143,14 +394,32 @@ router.get("/users", auth, authorize("admin"), getUsers);
  *       401:
  *         description: Unauthorized.
  *       403:
- *         description: Doctor access required.
+ *         description: Administrator access required.
  *       404:
  *         description: Staff member not found.
  *       409:
- *         description: Email conflict or last-doctor protection.
- *   delete:
- *     summary: Delete a staff account
- *     description: Hospital administrators only. An administrator cannot delete their own active account or the final doctor account.
+ *         description: Email already registered.
+ */
+router.get(
+  "/users/:id",
+  auth,
+  authorize("admin"),
+  getUserById
+);
+
+router.patch(
+  "/users/:id",
+  auth,
+  authorize("admin"),
+  updateUser
+);
+
+/**
+ * @swagger
+ * /api/v1/auth/users/{id}/credentials:
+ *   patch:
+ *     summary: Review staff professional credentials
+ *     description: Allows the hospital administrator to approve or reject a staff member's professional credentials. Approval activates the account only if password setup is complete.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -158,29 +427,112 @@ router.get("/users", auth, authorize("admin"), getUsers);
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             required:
+ *               - status
+ *             properties:
+ *               status:
+ *                 type: string
+ *                 enum: [verified, rejected]
+ *               note:
+ *                 type: string
+ *                 maxLength: 500
  *     responses:
  *       200:
- *         description: Staff account deleted.
+ *         description: Credential review completed.
  *       400:
- *         description: Invalid ID or attempted self-deletion.
+ *         description: Invalid status or staff ID.
  *       401:
  *         description: Unauthorized.
  *       403:
- *         description: Doctor access required.
+ *         description: Administrator access required.
+ *       404:
+ *         description: Staff member not found.
+ */
+router.patch(
+  "/users/:id/credentials",
+  auth,
+  authorize("admin"),
+  reviewCredentials
+);
+
+/**
+ * @swagger
+ * /api/v1/auth/users/{id}/reactivate:
+ *   patch:
+ *     summary: Reactivate a staff account
+ *     description: Reactivates a previously deactivated doctor or nurse account if password setup and credential verification are complete.
+ *     tags: [Staff]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Staff account reactivated.
+ *       400:
+ *         description: Invalid staff ID.
+ *       401:
+ *         description: Unauthorized.
+ *       403:
+ *         description: Administrator access required or account requirements not met.
  *       404:
  *         description: Staff member not found.
  *       409:
- *         description: Cannot delete the final doctor account.
+ *         description: Staff account is already active.
  */
-router.get("/users/:id", auth, authorize("admin"), getUserById);
-router.patch("/users/:id", auth, authorize("admin"), updateUser);
-router.delete("/users/:id", auth, authorize("admin"), deleteUser);
 router.patch(
   "/users/:id/reactivate",
   auth,
   authorize("admin"),
   reactivateUser
+);
+
+/**
+ * @swagger
+ * /api/v1/auth/users/{id}:
+ *   delete:
+ *     summary: Deactivate a staff account
+ *     description: Deactivates a doctor or nurse account in the administrator's hospital and revokes existing sessions. The account record is retained.
+ *     tags: [Staff]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
+ *     responses:
+ *       200:
+ *         description: Staff account deactivated.
+ *       400:
+ *         description: Invalid staff ID.
+ *       401:
+ *         description: Unauthorized.
+ *       403:
+ *         description: Administrator access required.
+ *       404:
+ *         description: Staff member not found.
+ *       409:
+ *         description: Account is already inactive.
+ */
+router.delete(
+  "/users/:id",
+  auth,
+  authorize("admin"),
+  deleteUser
 );
 
 module.exports = router;
