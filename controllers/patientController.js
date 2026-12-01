@@ -426,14 +426,28 @@ exports.getPatients = async (req, res, next) => {
       limit: limitNumber,
     })}`;
 
-    const cachedData = await redisClient.get(cacheKey);
+    // Redis is an optional performance layer.
+// If unavailable, continue with MongoDB.
+let cachedData = null;
 
-    if (cachedData) {
-      return res.status(200).json({
-        source: "redis-cache",
-        ...JSON.parse(cachedData),
-      });
-    }
+if (redisClient.isReady) {
+  try {
+    cachedData = await redisClient.get(cacheKey);
+  } catch (error) {
+    logger.warn(`Patient cache read failed: ${error.message}`);
+  }
+}
+
+if (cachedData) {
+  try {
+    return res.status(200).json({
+      source: "redis-cache",
+      ...JSON.parse(cachedData),
+    });
+  } catch (error) {
+    logger.warn(`Patient cache data is invalid: ${error.message}`);
+  }
+}
 
     const total = await Patient.countDocuments(query);
 
@@ -455,9 +469,16 @@ exports.getPatients = async (req, res, next) => {
       data: patientData,
     };
 
+    // Cache the response only when Redis is ready.
+if (redisClient.isReady) {
+  try {
     await redisClient.set(cacheKey, JSON.stringify(response), {
       EX: 60,
     });
+  } catch (error) {
+    logger.warn(`Patient cache write failed: ${error.message}`);
+  }
+}
 
     return res.status(200).json(response);
   } catch (error) {

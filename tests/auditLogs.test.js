@@ -59,27 +59,29 @@ describe("Audit Logs API", () => {
   };
 
   beforeEach(async () => {
-    hospitalA = await Hospital.create({
-      name: "Hospital A",
-      code: "HOSP-A",
-    });
+  await User.deleteMany({});
+  await Hospital.deleteMany({});
 
-    hospitalB = await Hospital.create({
-      name: "Hospital B",
-      code: "HOSP-B",
-    });
-
-    admin = await createUser(hospitalA, "admin", "ADM001");
-    doctor = await createUser(hospitalA, "doctor", "DOC001");
-    nurse = await createUser(hospitalA, "nurse", "NUR001");
-
-    anotherHospitalAdmin = await createUser(
-      hospitalB,
-      "admin",
-      "ADM002"
-    );
+  hospitalA = await Hospital.create({
+    name: "Hospital A",
+    code: "HOSP-A",
   });
 
+  hospitalB = await Hospital.create({
+    name: "Hospital B",
+    code: "HOSP-B",
+  });
+
+  admin = await createUser(hospitalA, "admin", "ADM001");
+  doctor = await createUser(hospitalA, "doctor", "DOC001");
+  nurse = await createUser(hospitalA, "nurse", "NUR001");
+
+  anotherHospitalAdmin = await createUser(
+    hospitalB,
+    "admin",
+    "ADM002"
+  );
+});
   describe("Authentication and authorization", () => {
     test("should reject requests without an authorization token", async () => {
       const response = await request(app)

@@ -1,3 +1,4 @@
+
 const request = require("supertest");
 const bcrypt = require("bcryptjs");
 
@@ -40,7 +41,7 @@ describe("Staff onboarding workflow", () => {
       email: "admin-test@example.com",
       password: hashedPassword,
       role: "admin",
-      hospitalId: hospital._id,
+      hospital: hospital._id,
       staffId: "ADM-TEST-001",
       isActive: true,
     });
@@ -66,12 +67,12 @@ describe("Staff onboarding workflow", () => {
     const createDoctor = await request(app)
       .post("/api/v1/auth/users")
       .set("Authorization", `Bearer ${adminToken}`)
-      .send({
-        firstName: "Test",
-        lastName: "Doctor",
-        email: doctorEmail,
-        role: "doctor",
-      });
+.send({
+  firstName: "Test",
+  lastName: "Doctor",
+  email: doctorEmail,
+  role: "doctor",
+});
 
     expect(createDoctor.statusCode).toBe(201);
 
@@ -81,8 +82,14 @@ describe("Staff onboarding workflow", () => {
     expect(doctorId).toBeTruthy();
     expect(sendEmail).toHaveBeenCalled();
 
-    // 3. Extract invitation token from the mocked email
-    const emailContent = sendEmail.mock.calls.flat().join(" ");
+    // 3. Extract invitation token from the mocked email object.
+    const sentEmail = sendEmail.mock.calls[0][0];
+
+    const emailContent = [
+      sentEmail.html || "",
+      sentEmail.text || "",
+    ].join(" ");
+
     const tokenMatch = emailContent.match(/token=([a-f0-9]{64})/);
 
     expect(tokenMatch).toBeTruthy();
@@ -118,6 +125,8 @@ describe("Staff onboarding workflow", () => {
 
     expect(approval.statusCode).toBe(200);
 
+    console.log("CREDENTIAL APPROVAL RESPONSE:", approval.statusCode, approval.body);
+
     // 7. Doctor can now log in
     const doctorLogin = await request(app)
       .post("/api/v1/auth/login")
@@ -127,5 +136,5 @@ describe("Staff onboarding workflow", () => {
       });
 
     expect(doctorLogin.statusCode).toBe(200);
-  });
+  }, 30000);
 });

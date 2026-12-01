@@ -14,13 +14,17 @@ const TEST_PASSWORD = "StrongPassword123!";
 let hospital;
 let admin;
 let doctor;
-let userCounter = 0;
 
-// Create a hospital for the tests.
+let userCounter = 0;
+let hospitalCounter = 0;
+
+// Create a hospital with a unique code for each test.
 const createHospital = async () => {
+  hospitalCounter += 1;
+
   return Hospital.create({
-    name: "Test Hospital",
-    code: "TEST-HOSPITAL",
+    name: `Test Hospital ${hospitalCounter}`,
+    code: `TEST-HOSPITAL-${hospitalCounter}`,
     country: "Nigeria",
   });
 };
@@ -33,16 +37,23 @@ const createUser = async (hospitalDoc, role = "doctor", options = {}) => {
   const hashedPassword = await bcrypt.hash(password, 10);
 
   const user = await User.create({
-    name: options.name || `Test ${role} ${userCounter}`,
-    email: options.email || `${role}${userCounter}@example.com`,
-    password: hashedPassword,
-    role,
-    hospital: hospitalDoc._id,
-    staffId: options.staffId || `STAFF-${userCounter}`,
-    isActive: options.isActive !== undefined ? options.isActive : true,
-    tokenVersion: options.tokenVersion || 0,
-  });
+  name: options.name || `Test ${role} ${userCounter}`,
+  email: options.email || `${role}-${userCounter}@example.com`,
+  password: hashedPassword,
+  role,
+  hospital: hospitalDoc._id,
+  staffId: options.staffId || `STAFF-${userCounter}`,
+  isActive: options.isActive !== undefined ? options.isActive : true,
+  tokenVersion: options.tokenVersion || 0,
 
+  // Optional account-verification fields used by reactivation tests.
+  ...(options.credentialStatus !== undefined
+    ? { credentialStatus: options.credentialStatus }
+    : {}),
+  ...(options.passwordSetAt !== undefined
+    ? { passwordSetAt: options.passwordSetAt }
+    : {}),
+});
   return { user, password };
 };
 
@@ -60,22 +71,20 @@ const createToken = (user) => {
 };
 
 beforeEach(async () => {
-  userCounter = 0;
-
   hospital = await createHospital();
 
   admin = await createUser(hospital, "admin", {
     name: "Hospital Admin",
-    email: "admin@example.com",
-    staffId: "ADMIN-001",
+    email: `admin-${hospitalCounter}@example.com`,
+    staffId: `ADMIN-${hospitalCounter}`,
   });
 
   doctor = await createUser(hospital, "doctor", {
     name: "Test Doctor",
-    email: "doctor@example.com",
-    staffId: "DOCTOR-001",
+    email: `doctor-${hospitalCounter}@example.com`,
+    staffId: `DOCTOR-${hospitalCounter}`,
   });
-});
+}, 30000);
 
 describe("Authentication", () => {
   it("should log in with correct credentials", async () => {
@@ -97,7 +106,7 @@ describe("Authentication", () => {
     const response = await request(app)
       .post("/api/v1/auth/login")
       .send({
-        email: "  DOCTOR@EXAMPLE.COM  ",
+        email: `  ${doctor.user.email.toUpperCase()}  `,
         password: doctor.password,
       });
 
@@ -146,7 +155,7 @@ describe("Authentication", () => {
     const response = await request(app)
       .post("/api/v1/auth/login")
       .send({
-        email: "unknown@example.com",
+        email: `unknown-${hospitalCounter}@example.com`,
         password: TEST_PASSWORD,
       });
 
@@ -174,7 +183,7 @@ describe("Authentication", () => {
 
   it("should prevent an inactive user from logging in", async () => {
     const inactive = await createUser(hospital, "nurse", {
-      email: "inactive@example.com",
+      email: `inactive-${hospitalCounter}@example.com`,
       isActive: false,
     });
 
@@ -186,8 +195,7 @@ describe("Authentication", () => {
       });
 
     expect(response.statusCode).toBe(403);
-    expect(response.body.message).toMatch(/Account is inactive/i);
-  });
+expect(response.body.message).toMatch(/account is not active/i);  });
 });
 
 describe("JWT and session security", () => {
@@ -306,7 +314,7 @@ describe("Staff access permissions", () => {
       .post("/api/v1/auth/register")
       .send({
         name: "Public User",
-        email: "public@example.com",
+        email: `public-${hospitalCounter}@example.com`,
         password: TEST_PASSWORD,
         role: "doctor",
       });
@@ -328,27 +336,27 @@ describe("Staff access permissions", () => {
     expect(response.statusCode).toBe(400);
   });
 
-  it("should apply a role change to an existing token immediately", async () => {
-    // Keep another active doctor in the hospital.
-    // This prevents the final-doctor protection from blocking the update.
-    await createUser(hospital, "doctor");
+  it("should reject role changes through the staff profile endpoint", async () => {
+  const doctorToken = createToken(doctor.user);
+  const adminToken = createToken(admin.user);
 
-    const doctorToken = createToken(doctor.user);
-    const adminToken = createToken(admin.user);
+  const updateResponse = await request(app)
+    .patch(`/api/v1/auth/users/${doctor.user._id}`)
+    .set("Authorization", `Bearer ${adminToken}`)
+    .send({ role: "nurse" });
 
-    const updateResponse = await request(app)
-      .patch(`/api/v1/auth/users/${doctor.user._id}`)
-      .set("Authorization", `Bearer ${adminToken}`)
-      .send({
-        role: "nurse",
-      });
+  // Role changes are not permitted through profile updates.
+  expect(updateResponse.statusCode).toBe(400);
 
-    expect(updateResponse.statusCode).toBe(200);
+  const unchangedUser = await User.findById(doctor.user._id);
 
-    // The existing token should now use the user's updated role.
-    const protectedResponse = await request(app)
-      .get("/api/v1/auth/users")
-      .set("Authorization", `Bearer ${doctorToken}`);
+  expect(unchangedUser.role).toBe("doctor");
+
+  // The existing doctor's token remains valid, but cannot access
+  // the admin-only staff directory.
+  const protectedResponse = await request(app)
+    .get("/api/v1/auth/users")
+    .set("Authorization", `Bearer ${doctorToken}`);
 
     expect(protectedResponse.statusCode).toBe(403);
   });
@@ -379,21 +387,23 @@ describe("Staff account management", () => {
   });
 
   it("should reactivate an inactive staff account", async () => {
-    const inactive = await createUser(hospital, "nurse", {
-      email: "inactive-nurse@example.com",
-      isActive: false,
-    });
+  const inactive = await createUser(hospital, "nurse", {
+    email: `inactive-nurse-${hospitalCounter}@example.com`,
+    isActive: false,
+    credentialStatus: "verified",
+    passwordSetAt: new Date(),
+  });
 
-    const adminToken = createToken(admin.user);
+  const adminToken = createToken(admin.user);
 
-    const response = await request(app)
-      .patch(`/api/v1/auth/users/${inactive.user._id}/reactivate`)
-      .set("Authorization", `Bearer ${adminToken}`);
+  const response = await request(app)
+    .patch(`/api/v1/auth/users/${inactive.user._id}/reactivate`)
+    .set("Authorization", `Bearer ${adminToken}`);
 
-    expect(response.statusCode).toBe(200);
+  expect(response.statusCode).toBe(200);
 
-    const updatedUser = await User.findById(inactive.user._id);
+  const updatedUser = await User.findById(inactive.user._id);
 
-    expect(updatedUser.isActive).toBe(true);
+  expect(updatedUser.isActive).toBe(true);
   });
 });

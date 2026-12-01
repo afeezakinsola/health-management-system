@@ -41,66 +41,84 @@ describe("Audit Log Security", () => {
     });
 
     test.each([
-      ["updateOne", () =>
-        AuditLog.updateOne(
-          { _id: auditLog._id },
-          { $set: { action: "CHANGED" } }
-        )],
-      ["updateMany", () =>
-        AuditLog.updateMany(
-          {},
-          { $set: { action: "CHANGED" } }
-        )],
-      ["findOneAndUpdate", () =>
-        AuditLog.findOneAndUpdate(
-          { _id: auditLog._id },
-          { $set: { action: "CHANGED" } }
-        )],
-      ["findByIdAndUpdate", () =>
-        AuditLog.findByIdAndUpdate(
-          auditLog._id,
-          { $set: { action: "CHANGED" } }
-        )],
-      ["replaceOne", () =>
-        AuditLog.replaceOne(
-          { _id: auditLog._id },
-          { action: "REPLACED" }
-        )],
+      [
+        "updateOne",
+        () =>
+          AuditLog.updateOne(
+            { _id: auditLog._id },
+            { $set: { action: "CHANGED" } }
+          ),
+      ],
+      [
+        "updateMany",
+        () =>
+          AuditLog.updateMany(
+            {},
+            { $set: { action: "CHANGED" } }
+          ),
+      ],
+      [
+        "findOneAndUpdate",
+        () =>
+          AuditLog.findOneAndUpdate(
+            { _id: auditLog._id },
+            { $set: { action: "CHANGED" } }
+          ),
+      ],
+      [
+        "findByIdAndUpdate",
+        () =>
+          AuditLog.findByIdAndUpdate(
+            auditLog._id,
+            { $set: { action: "CHANGED" } }
+          ),
+      ],
+      [
+        "replaceOne",
+        () =>
+          AuditLog.replaceOne(
+            { _id: auditLog._id },
+            { action: "REPLACED" }
+          ),
+      ],
     ])("should block %s", async (_operation, execute) => {
       await expect(execute()).rejects.toThrow(
         "Audit logs are append-only."
       );
 
       const unchanged = await AuditLog.findById(auditLog._id);
+
       expect(unchanged.action).toBe("PATIENT_CREATED");
     });
 
     test.each([
-      ["deleteOne", () =>
-        AuditLog.deleteOne({ _id: auditLog._id })],
-      ["deleteMany", () =>
-        AuditLog.deleteMany({ _id: auditLog._id })],
-      ["findOneAndDelete", () =>
-        AuditLog.findOneAndDelete({ _id: auditLog._id })],
-      ["findByIdAndDelete", () =>
-        AuditLog.findByIdAndDelete(auditLog._id)],
+      ["deleteOne", () => AuditLog.deleteOne({ _id: auditLog._id })],
+      ["deleteMany", () => AuditLog.deleteMany({ _id: auditLog._id })],
+      [
+        "findOneAndDelete",
+        () => AuditLog.findOneAndDelete({ _id: auditLog._id }),
+      ],
+      [
+        "findByIdAndDelete",
+        () => AuditLog.findByIdAndDelete(auditLog._id),
+      ],
     ])("should block %s", async (_operation, execute) => {
       await expect(execute()).rejects.toThrow(
         "Audit logs cannot be deleted."
       );
 
       const existing = await AuditLog.findById(auditLog._id);
+
       expect(existing).not.toBeNull();
     });
   });
 
   describe("Metadata sanitization", () => {
     test("should save approved metadata and discard sensitive fields", async () => {
-    
-
       await writeAuditLog(req, {
         action: "STAFF_UPDATED",
         resourceType: "staff",
+        resourceId: "METADATA-APPROVED-TEST",
         metadata: {
           hospitalCode: "HOSP001",
           role: "doctor",
@@ -119,7 +137,7 @@ describe("Audit Log Security", () => {
       });
 
       const savedLog = await AuditLog.findOne({
-        action: "STAFF_UPDATED",
+        resourceId: "METADATA-APPROVED-TEST",
       }).lean();
 
       expect(savedLog).not.toBeNull();
@@ -140,26 +158,26 @@ describe("Audit Log Security", () => {
     });
 
     test("should limit approved metadata strings to 150 characters", async () => {
-
       await writeAuditLog(req, {
         action: "STAFF_UPDATED",
+        resourceId: "SANITIZE-STRING-TEST",
         metadata: {
           staffId: "A".repeat(200),
         },
       });
 
       const savedLog = await AuditLog.findOne({
-        action: "STAFF_UPDATED",
+        resourceId: "SANITIZE-STRING-TEST",
       });
 
+      expect(savedLog).not.toBeNull();
       expect(savedLog.metadata.staffId).toHaveLength(150);
     });
 
     test("should limit changed-field arrays to 30 strings of 100 characters", async () => {
-     
-
       await writeAuditLog(req, {
         action: "STAFF_UPDATED",
+        resourceId: "SANITIZE-ARRAY-TEST",
         metadata: {
           changedFields: [
             ...Array(35).fill("A".repeat(150)),
@@ -170,11 +188,13 @@ describe("Audit Log Security", () => {
       });
 
       const savedLog = await AuditLog.findOne({
-        action: "STAFF_UPDATED",
+        resourceId: "SANITIZE-ARRAY-TEST",
       });
 
+      expect(savedLog).not.toBeNull();
       expect(savedLog.metadata.changedFields).toHaveLength(30);
       expect(savedLog.metadata.changedFields[0]).toHaveLength(100);
+
       expect(
         savedLog.metadata.changedFields.every(
           (field) => typeof field === "string"
@@ -186,19 +206,21 @@ describe("Audit Log Security", () => {
       ["null", null],
       ["an array", ["password", "token"]],
       ["a string", "sensitive information"],
-    ])("should safely handle metadata supplied as %s", async (_type, metadata) => {
-      
-      await writeAuditLog(req, {
-        action: "TEST_ACTION",
-        metadata,
-      });
+    ])(
+      "should safely handle metadata supplied as %s",
+      async (_type, metadata) => {
+        await writeAuditLog(req, {
+          action: "TEST_ACTION",
+          metadata,
+        });
 
-      const savedLog = await AuditLog.findOne({
-        action: "TEST_ACTION",
-      });
+        const savedLog = await AuditLog.findOne({
+          action: "TEST_ACTION",
+        });
 
-      expect(savedLog.metadata).toEqual({});
-    });
+        expect(savedLog.metadata).toEqual({});
+      }
+    );
   });
 
   describe("Audit write failure handling", () => {
@@ -208,9 +230,15 @@ describe("Audit Log Security", () => {
 
     beforeEach(() => {
       originalFailClosed = process.env.AUDIT_FAIL_CLOSED;
-      consoleErrorSpy = jest.spyOn(console, "error").mockImplementation(() => {});
+
+      consoleErrorSpy = jest
+        .spyOn(console, "error")
+        .mockImplementation(() => {});
+
       createSpy = jest.spyOn(AuditLog, "create");
-      createSpy.mockRejectedValue(new Error("Simulated database failure"));
+      createSpy.mockRejectedValue(
+        new Error("Simulated database failure")
+      );
     });
 
     afterEach(() => {

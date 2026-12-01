@@ -1,207 +1,336 @@
-/*
-🏥 PHC Backend API
+CarePulse Clinic – Healthcare Management System
+A secure, RESTful healthcare management system built with Node.js and Express. CarePulse Clinic provides healthcare professionals with an API for managing patient records, staff accounts, patient visits, and supporting medical documents.
 
-A secure, production-ready REST API for managing patient records in a Primary Health Care center.
+The system includes authentication, role-based access control, audit logging, caching, request validation, automated testing, and API documentation.
 
 🚀 Features
-JWT Authentication (Doctor/Nurse)
+Authentication and Access Control
+JWT-based authentication
+Doctor and nurse account roles
 Role-Based Access Control (RBAC)
-Patient record management (CRUD)
-File upload support (Lab results, scans)
-Pagination, filtering & search
-Case-insensitive patient queries
-Doctor-only delete permissions
-Redis caching for performance ⚡
-Idempotency support (prevents duplicate requests)
-Swagger API documentation
+Protected API routes
+Staff account management
+Role-restricted administrative operations
+Patient Management
+Patient registration and record management
+Retrieve individual patient profiles
+Update and delete patient records
+Patient search and filtering
+Pagination for patient records
+Support for multiple patient visit dates through dateOfVisits
+Patient medical document and attachment uploads
 PDF export of patient records
-Request validation (Joi)
-Secure logging (Morgan + Winston)
+Staff Management
+Staff directory
+Individual staff profile retrieval
+Staff profile updates
+Staff account deletion
+Role-based staff management permissions
+Performance and Reliability
+Redis caching for patient-list requests
+Automatic cache invalidation after patient record changes
+Optimized pagination queries
+Idempotency support for patient creation
+Safe request retries using idempotency keys
+Security
+JWT authentication and authorization
+Helmet security headers
+Joi request validation
+MongoDB query sanitization
+HTTP Parameter Pollution (HPP) protection
+CORS configuration
+API rate limiting
+Audit logging for relevant system activities
+Logging and Monitoring
+Morgan HTTP request logging
+Winston application logging
+Error and combined log files
 Prometheus metrics endpoint
-Rate limiting (API protection)
+Automated Testing
+Jest testing framework
+Supertest API integration testing
+Authentication and authorization tests
+Patient management tests
+Audit log and security tests
+Latest test results:
 
-🛠 Tech Stack
+Test suites: 7 passed
+Tests: 82 passed
+Statement coverage: 69.76%
+Branch coverage: 60.20%
+Function coverage: 69.66%
+Line coverage: 70.09%
+🛠 Technology Stack
+Technology
+
+Purpose
+
 Node.js
-Express
+
+JavaScript runtime
+
+Express.js
+
+REST API framework
+
 MongoDB
+
+Database
+
 Mongoose
+
+Database modelling
+
 Redis
+
+Caching
+
 JWT
-Multer
-PDFKit
+
+Authentication
+
 Joi
+
+Request validation
+
+Multer
+
+File uploads
+
+PDFKit
+
+PDF generation
+
+Helmet
+
+HTTP security headers
+
 Morgan
+
+HTTP request logging
+
 Winston
+
+Application logging
+
 Prometheus Client
+
+Metrics and monitoring
+
+Jest
+
+Automated testing
+
+Supertest
+
+API integration testing
+
 Swagger UI
 
-🔗 Live API
+API documentation
+
+🌐 Live Deployment
+Production API:
 
 https://phc-backend-v9mb.onrender.com
-📌 API Versioning
 
-All endpoints are versioned:
+API Base Path:
 
-/api/v1
+https://phc-backend-v9mb.onrender.com/api/v1
 
-Example:
-
-/api/v1/auth/register
-/api/v1/auth/login
-/api/v1/patients
-
-📌 Endpoints
-Auth
-POST /api/auth/register
-POST /api/auth/login
-Patients
-GET /api/patients
-POST /api/patients
-PUT /api/patients/:id
-DELETE /api/patients/:id
-GET /api/patients/:id
-GET /api/patients/name/:name
-
-⚡ Performance Features
-Redis caching for faster responses
-Cached GET requests for patients
-Automatic cache invalidation on create/update/delete
-Optimized pagination queries
-
-🛡 Security Features
-JWT authentication
-Helmet security headers
-Input validation (Joi)
-MongoDB sanitization
-HTTP parameter pollution protection
-CORS enabled
-Role-based authorization
-
-📊 Observability
-Morgan HTTP request logging
-Winston file logging (error + combined logs)
-Prometheus /metrics endpoint
-
-📄 API Documentation
-
-Swagger Docs:
+Swagger API Documentation:
 
 https://phc-backend-v9mb.onrender.com/api-docs/
 
-🔑 How to Test
-Register user
-Login → get JWT token
-Add token to headers:
+📌 API Versioning
+All API endpoints are organized under:
+
+/api/v1
+
+This provides a consistent API structure and allows future versions to be introduced without disrupting existing integrations.
+
+📚 API Endpoints
+Authentication
+Method
+
+Endpoint
+
+Description
+
+POST
+
+/api/v1/auth/login
+
+Authenticate a user
+
+GET
+
+/api/v1/auth/users
+
+Retrieve staff accounts
+
+GET
+
+/api/v1/auth/users/:id
+
+Retrieve an individual staff account
+
+PATCH
+
+/api/v1/auth/users/:id
+
+Update a staff account
+
+DELETE
+
+/api/v1/auth/users/:id
+
+Delete a staff account
+
+Staff management endpoints require authentication and the appropriate role permissions.
+
+Public staff registration is disabled in the current security configuration. Initial hospital setup and staff onboarding follow the secure onboarding workflow.
+
+Patient Management
+Method
+
+Endpoint
+
+Description
+
+GET
+
+/api/v1/patients
+
+Retrieve patients with search, filtering and pagination
+
+POST
+
+/api/v1/patients
+
+Register a patient
+
+GET
+
+/api/v1/patients/:id
+
+Retrieve an individual patient
+
+PATCH
+
+/api/v1/patients/:id
+
+Update a patient record
+
+DELETE
+
+/api/v1/patients/:id
+
+Delete a patient record
+
+GET
+
+/api/v1/patients/:id/export
+
+Export a patient record as PDF
+
+Actual endpoint availability and request schemas are documented in Swagger.
+
+⚡ Performance and Idempotency
+CarePulse Clinic uses Redis to cache patient-list responses and reduce unnecessary database queries.
+
+Cache invalidation is performed when relevant patient records are created, updated or deleted.
+
+For supported requests, idempotency prevents duplicate operations when clients retry requests.
+
+Include an idempotency key in the request headers:
+
+Idempotency-Key: unique-request-key
+
+Use a unique key for each logical operation. Reuse the same key when retrying that operation.
+
+🔐 Authentication
+Protected endpoints require a valid JWT access token.
+
+Include the token in the request headers:
+
 Authorization: Bearer <token>
-Create patient
-Test filtering, pagination, and search
 
-⚡ Idempotency (Important)
+The API checks authentication and user permissions before allowing access to protected resources.
 
-To prevent duplicate requests:
+🛡 Security and Onboarding
+The system includes security controls for authentication, authorization, request validation, database query sanitization, HTTP headers, rate limiting and audit logging.
 
-Idempotency-Key: unique-key
+Public staff registration is disabled in the current version. Initial hospital setup and staff onboarding are handled through the secure onboarding workflow.
 
-Used for safe retries (especially POST requests).
+See CAREPULSE_SECURITY_PHASE1.md for details about:
 
-📊 Metrics Endpoint
+Initial hospital setup
+Secure staff invitations
+Audit logging
+Environment configuration
+API examples
+Database migration warnings
+📊 Monitoring and Metrics
+The API exposes a Prometheus metrics endpoint:
+
 GET /metrics
 
-Used for Prometheus monitoring.
+This endpoint provides application metrics that can be used with Prometheus-compatible monitoring tools.
 
 📁 Logging
+Application logs are maintained using Winston.
 
-Logs stored in:
+Log files:
 
-/logs/combined.log
-/logs/error.log
+logs/combined.log
+logs/error.log
+Morgan handles HTTP request logging.
+
+⚙️ Local Development Setup
+Prerequisites
+Node.js
+npm
+MongoDB
+Redis
+Installation
+Clone the repository and navigate into the project directory.
+
+git clone: https://github.com/afeezakinsola/health-management-system
+
+Install dependencies:
+
+npm install
+Create your environment file:
+
+cp .env.example .env
+Configure the required environment variables, including database connectivity, Redis, JWT secrets, and frontend origins.
+
+Start the development server:
+
+npm run dev
+The application requires MongoDB and Redis connectivity.
+
+🧪 Running Tests
+Run the complete automated test suite:
+
+npm test
+Run tests with coverage:
+
+npm test -- --coverage
+The current automated test suite contains 82 passing tests across seven test suites.
+
 🚀 Deployment
+The backend API is deployed on Render.
 
-Deployed on Render:
+Production URL:
 
 https://phc-backend-v9mb.onrender.com
 
-🔮 Future Improvements
-Docker support
-BullMQ background jobs
-Email notifications
-CI/CD pipeline (GitHub Actions)
-Automated testing (Jest + Supertest)
-Grafana dashboard integration
+Ensure that production environment variables, MongoDB connectivity, Redis connectivity, JWT secrets and frontend CORS origins are correctly configured before deployment.
 
 👨‍💻 Author
-
 Afeez Akinsola
-Backend Developer | Node.js | Express | MongoDB | System Design
-*/
 
-# PHC Backend API
+Backend Developer | Node.js | Express.js | MongoDB | REST API Development
 
-Node.js and Express API for primary healthcare patient and staff management.
-
-## Core features
-
-- JWT authentication for doctor and nurse accounts
-- Role-based access control
-- Patient registration, retrieval, search, filtering, pagination, updates and PDF export
-- Multiple patient visit dates stored in `dateOfVisits`
-- Patient attachments through the existing upload middleware
-- Staff directory and individual staff profiles
-- Doctor-only staff profile updates and staff account deletion
-- Doctor and nurse patient record deletion
-- Redis patient-list caching and cache invalidation
-- Idempotency support for patient creation
-- Joi request validation
-- Swagger API documentation at `/api-docs`
-- Helmet, rate limiting, MongoDB sanitization and HTTP parameter pollution protection
-- Morgan/Winston logging and Prometheus metrics at `/metrics`
-
-## API base URL
-
-`/api/v1`
-
-## Authentication endpoints
-
-- `POST /api/v1/auth/register` — public registration is currently retained for compatibility; see the security note below.
-- `POST /api/v1/auth/login`
-- `GET /api/v1/auth/users` — authenticated doctors and nurses
-- `GET /api/v1/auth/users/:id` — authenticated doctors and nurses
-- `PATCH /api/v1/auth/users/:id` — doctors only; accepts `name`, `email`, and `role`
-- `DELETE /api/v1/auth/users/:id` — doctors only
-
-## Patient endpoints
-
-- `GET /api/v1/patients` — authenticated patient list, search, filters and pagination
-- `POST /api/v1/patients` — authenticated patient creation
-- `GET /api/v1/patients/:id` — authenticated individual patient profile
-- `PATCH /api/v1/patients/:id` — authenticated patient update
-- `DELETE /api/v1/patients/:id` — doctor and nurse
-- `GET /api/v1/patients/:id/export` — authenticated PDF export
-
-## Patient visit dates
-
-The Mongoose model stores visit dates in `dateOfVisits`, an array. The API accepts this canonical field. For backward compatibility, create/update requests may also send the former singular `dateOfVisit` field; the controller normalizes it into `dateOfVisits` before saving.
-
-## Environment variables
-
-Copy `.env.example` to `.env` for local development and supply real values. Never commit `.env` or expose secrets in frontend code.
-
-On Render, configure `FRONTEND_URL` with the exact deployed frontend origin. Multiple origins may be comma-separated. Local development origins on port 3000 are already allowed.
-
-## Important security note: public registration
-
-The existing `/auth/register` endpoint remains public in this update to avoid silently changing the current onboarding flow. It accepts a `role` value, including `doctor`. Therefore, anyone who can reach the endpoint may currently register an account with doctor privileges. This should be restricted before production use (for example, bootstrap the first doctor and then require an authenticated doctor to create additional staff accounts). Do not treat hiding the registration form in the frontend as a security control.
-
-## Run locally
-
-```bash
-npm install
-npm run dev
-```
-
-The server requires MongoDB and Redis connectivity at startup.
-
-
-## CarePulse Phase 1 security update
-
-See [CAREPULSE_SECURITY_PHASE1.md](./CAREPULSE_SECURITY_PHASE1.md) for the secure staff invitation, initial hospital setup, audit logging, environment variables, API examples, and database migration warnings. Public staff registration is disabled in this version.

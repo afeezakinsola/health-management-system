@@ -6,8 +6,7 @@ const crypto = require("crypto");
 
 const User = require("../models/user");
 const Hospital = require("../models/hospital");
-const StaffSequence = require("../models/StaffSequence");
-
+const StaffSequence = require("../models/staffSequence");
 const logger = require("../utils/logger");
 const writeAuditLog = require("../utils/writeAuditLog");
 const sendEmail = require("../utils/sendEmail");
@@ -77,10 +76,10 @@ const generateStaffId = async (hospitalId, role) => {
       },
     },
     {
-      new: true,
-      upsert: true,
-      setDefaultsOnInsert: true,
-    }
+  returnDocument: "after",
+  upsert: true,
+  setDefaultsOnInsert: true,
+}
   );
 
   const prefix = role === "doctor" ? "DOC" : "NUR";
@@ -109,12 +108,17 @@ exports.login = async (req, res, next) => {
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
       await writeAuditLog(req, {
-        action: "auth.login_failed",
-        resourceType: "user",
-        resourceId: user?._id?.toString() || null,
-        hospitalId: user?.hospital || null,
-        outcome: "failure",
-      });
+  action: "auth.login_failed",
+  resourceType: "user",
+  resourceId: user?._id?.toString() || null,
+  hospitalId: user?.hospital || null,
+  outcome: "failure",
+  metadata: {
+    targetAccountName: user?.name || null,
+    targetAccountRole: user?.role || null,
+    targetStaffId: user?.staffId || null,
+  },
+});
 
       return res.status(401).json({
         success: false,
