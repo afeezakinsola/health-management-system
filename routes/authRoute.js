@@ -9,8 +9,8 @@ const {
   register,
   login,
   logout,
+  changePassword,
   createStaff,
-  setPassword,
   getUsers,
   getUserById,
   updateUser,
@@ -20,7 +20,7 @@ const {
 } = require("../controllers/authController");
 
 // --------------------------------------------------
-// PUBLIC AUTHENTICATION ROUTES
+// SWAGGER TAGS
 // --------------------------------------------------
 
 /**
@@ -32,12 +32,16 @@ const {
  *     description: Hospital administrator staff management
  */
 
+// --------------------------------------------------
+// PUBLIC AUTHENTICATION ROUTES
+// --------------------------------------------------
+
 /**
  * @swagger
  * /api/v1/auth/register:
  *   post:
  *     summary: Public registration disabled
- *     description: Staff accounts can only be created by a hospital administrator through an invitation.
+ *     description: Staff accounts can only be created by a hospital administrator.
  *     tags: [Auth]
  *     security: []
  *     responses:
@@ -51,7 +55,10 @@ router.post("/register", register);
  * /api/v1/auth/login:
  *   post:
  *     summary: Log in a staff member
- *     description: Authenticates an active staff account and returns a JWT.
+ *     description: |
+ *       Authenticates a staff member.
+ *       Staff using a temporary password receive a restricted token
+ *       that can only be used to change their password.
  *     tags: [Auth]
  *     security: []
  *     requestBody:
@@ -70,27 +77,35 @@ router.post("/register", register);
  *                 example: doctor@example.com
  *               password:
  *                 type: string
- *                 example: SecurePassword123!
+ *                 example: TemporaryPassword123!
  *     responses:
  *       200:
- *         description: Login successful.
+ *         description: Login successful or password change required.
  *       400:
  *         description: Validation error.
  *       401:
  *         description: Invalid credentials.
  *       403:
- *         description: Account is inactive.
+ *         description: Account is inactive or credentials have been rejected.
  */
 router.post("/login", login);
 
+// --------------------------------------------------
+// PASSWORD SETUP
+// --------------------------------------------------
+
 /**
  * @swagger
- * /api/v1/auth/set-password:
+ * /api/v1/auth/change-password:
  *   post:
- *     summary: Set password using a staff invitation
- *     description: Allows an invited staff member to set their password using a valid, single-use invitation token.
+ *     summary: Change a temporary password
+ *     description: |
+ *       Allows a staff member who logged in with a temporary password
+ *       to set their permanent password.
+ *       Requires the restricted password-change JWT returned by login.
  *     tags: [Auth]
- *     security: []
+ *     security:
+ *       - bearerAuth: []
  *     requestBody:
  *       required: true
  *       content:
@@ -98,23 +113,27 @@ router.post("/login", login);
  *           schema:
  *             type: object
  *             required:
- *               - token
- *               - password
+ *               - currentPassword
+ *               - newPassword
  *             properties:
- *               token:
+ *               currentPassword:
  *                 type: string
- *                 description: One-time invitation token received by email.
- *               password:
+ *                 description: Temporary password provided by the administrator.
+ *               newPassword:
  *                 type: string
  *                 minLength: 8
- *                 description: Password must contain at least one special character.
+ *                 description: Must contain uppercase, lowercase, number and special character.
  *     responses:
  *       200:
- *         description: Password created. Credential verification is still required.
+ *         description: Password changed successfully. Staff may log in again.
  *       400:
- *         description: Invalid, expired or already-used invitation token.
+ *         description: Validation error or incorrect current password.
+ *       401:
+ *         description: Invalid or expired password-change token.
+ *       403:
+ *         description: Token is not permitted to change the password.
  */
-router.post("/set-password", setPassword);
+router.post("/change-password", auth, changePassword);
 
 // --------------------------------------------------
 // AUTHENTICATED ROUTES
@@ -125,7 +144,7 @@ router.post("/set-password", setPassword);
  * /api/v1/auth/logout:
  *   post:
  *     summary: Log out the current staff member
- *     description: Revokes the current user's existing JWT sessions by incrementing their token version.
+ *     description: Revokes the user's existing JWT sessions by incrementing their token version.
  *     tags: [Auth]
  *     security:
  *       - bearerAuth: []
@@ -147,7 +166,11 @@ router.post("/logout", auth, logout);
  * /api/v1/auth/users:
  *   post:
  *     summary: Create a doctor or nurse account
- *     description: Creates a staff profile within the administrator's hospital, generates a staff ID and sends a password setup invitation.
+ *     description: |
+ *       Creates an inactive staff account in the administrator's hospital.
+ *       A unique temporary password is generated and returned once in the response.
+ *       The administrator must securely share the temporary credentials with the staff member.
+ *       A staff ID is assigned only after password setup and credential verification are complete.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -162,6 +185,21 @@ router.post("/logout", auth, logout);
  *               - lastName
  *               - email
  *               - role
+ *               - nin
+ *               - dob
+ *               - gender
+ *               - phone
+ *               - address
+ *               - stateOfOrigin
+ *               - lgaOfOrigin
+ *               - institution
+ *               - qualification
+ *               - graduationYear
+ *               - specialization
+ *               - professionalBody
+ *               - registrationNumber
+ *               - licenseExpiryDate
+ *               - dateEmployed
  *             properties:
  *               firstName:
  *                 type: string
@@ -178,7 +216,7 @@ router.post("/logout", auth, logout);
  *                 enum: [doctor, nurse]
  *               nin:
  *                 type: string
- *                 description: Optional 11-digit Nigerian National Identification Number.
+ *                 description: 11-digit Nigerian National Identification Number.
  *               dob:
  *                 type: string
  *                 format: date
@@ -195,7 +233,6 @@ router.post("/logout", auth, logout);
  *                 type: string
  *               institution:
  *                 type: string
- *                 description: Institution where the staff member studied.
  *               qualification:
  *                 type: string
  *               graduationYear:
@@ -229,7 +266,7 @@ router.post("/logout", auth, logout);
  *                       format: date
  *     responses:
  *       201:
- *         description: Staff account created and invitation email sent.
+ *         description: Staff account created. Temporary password returned once.
  *       400:
  *         description: Validation error.
  *       401:
@@ -251,7 +288,7 @@ router.post(
  * /api/v1/auth/users:
  *   get:
  *     summary: List staff in the current hospital
- *     description: Returns paginated doctor and nurse accounts belonging only to the administrator's hospital.
+ *     description: Returns paginated doctor and nurse accounts belonging to the administrator's hospital.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -419,7 +456,10 @@ router.patch(
  * /api/v1/auth/users/{id}/credentials:
  *   patch:
  *     summary: Review staff professional credentials
- *     description: Allows the hospital administrator to approve or reject a staff member's professional credentials. Approval activates the account only if password setup is complete.
+ *     description: |
+ *       Allows the hospital administrator to approve or reject professional credentials.
+ *       Account activation occurs only after both credential verification
+ *       and password setup are complete.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -468,7 +508,7 @@ router.patch(
  * /api/v1/auth/users/{id}/reactivate:
  *   patch:
  *     summary: Reactivate a staff account
- *     description: Reactivates a previously deactivated doctor or nurse account if password setup and credential verification are complete.
+ *     description: Reactivates an eligible doctor or nurse account if password setup and credential verification are complete.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []
@@ -504,7 +544,7 @@ router.patch(
  * /api/v1/auth/users/{id}:
  *   delete:
  *     summary: Deactivate a staff account
- *     description: Deactivates a doctor or nurse account in the administrator's hospital and revokes existing sessions. The account record is retained.
+ *     description: Deactivates the staff account and revokes existing sessions. The account record and audit history are retained.
  *     tags: [Staff]
  *     security:
  *       - bearerAuth: []

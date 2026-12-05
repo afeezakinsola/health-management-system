@@ -2,26 +2,21 @@
 const mongoose = require("mongoose");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
-const crypto = require("crypto");
 
 const User = require("../models/user");
 const Hospital = require("../models/hospital");
 const StaffSequence = require("../models/staffSequence");
-const logger = require("../utils/logger");
+
 const writeAuditLog = require("../utils/writeAuditLog");
-const sendEmail = require("../utils/sendEmail");
-const staffInvitationTemplate = require("../utils/emailTemplates/staffInvitation");
 
 const {
   loginSchema,
+  changePasswordSchema,
   createStaffSchema,
   updateStaffSchema,
 } = require("../validations/userValidation");
 
 const isValidId = (id) => mongoose.isValidObjectId(id);
-
-const hashToken = (token) =>
-  crypto.createHash("sha256").update(token).digest("hex");
 
 // --------------------------------------------------
 // SAFE USER RESPONSE
@@ -37,6 +32,7 @@ const publicUser = (user) => ({
   staffId: user.staffId || null,
   hospitalId: user.hospital || null,
   isActive: user.isActive,
+  mustChangePassword: user.mustChangePassword || false,
   credentialStatus: user.credentialStatus,
   phone: user.phone || "",
   address: user.address || "",
@@ -58,11 +54,12 @@ const publicUser = (user) => ({
   updatedAt: user.updatedAt,
 });
 
+
 // --------------------------------------------------
 // STAFF ID GENERATION
 // --------------------------------------------------
 
-const generateStaffId = async (hospitalId, role) => {
+const generateStaffId = async (hospitalId, role, session) => {
   const sequence = await StaffSequence.findOneAndUpdate(
     {
       hospital: hospitalId,
@@ -76,15 +73,52 @@ const generateStaffId = async (hospitalId, role) => {
       },
     },
     {
-  returnDocument: "after",
-  upsert: true,
-  setDefaultsOnInsert: true,
-}
+      new: true,
+      upsert: true,
+      setDefaultsOnInsert: true,
+      session,
+    }
   );
 
   const prefix = role === "doctor" ? "DOC" : "NUR";
 
   return `${prefix}-${String(sequence.sequence).padStart(6, "0")}`;
+};
+
+// --------------------------------------------------
+// ASSIGN STAFF ID WHEN BOTH REQUIREMENTS ARE MET
+// --------------------------------------------------
+
+const assignStaffIdIfEligible = async (user, session) => {
+  const eligible =
+    ["doctor", "nurse"].includes(user.role) &&
+    user.credentialStatus === "verified" &&
+    Boolean(user.passwordSetAt) &&
+    user.mustChangePassword !== true;
+
+  if (!eligible) {
+    return false;
+  }
+
+  // Prevent assigning another Staff ID if one already exists.
+  if (user.staffId) {
+    user.isActive = true;
+    await user.save({ session });
+    return false;
+  }
+
+  const staffId = await generateStaffId(
+    user.hospital,
+    user.role,
+    session
+  );
+
+  user.staffId = staffId;
+  user.isActive = true;
+
+  await user.save({ session });
+
+  return true;
 };
 
 // --------------------------------------------------
@@ -108,39 +142,84 @@ exports.login = async (req, res, next) => {
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
       await writeAuditLog(req, {
-  action: "auth.login_failed",
-  resourceType: "user",
-  resourceId: user?._id?.toString() || null,
-  hospitalId: user?.hospital || null,
-  outcome: "failure",
-  metadata: {
-    targetAccountName: user?.name || null,
-    targetAccountRole: user?.role || null,
-    targetStaffId: user?.staffId || null,
-  },
-});
-
-      return res.status(401).json({
-        success: false,
-        message: "Invalid credentials",
-      });
-    }
-
-    if (!user.isActive) {
-      await writeAuditLog(req, {
-        action: "auth.login_blocked_inactive",
+        action: "auth.login_failed",
         resourceType: "user",
-        resourceId: user._id.toString(),
-        hospitalId: user.hospital,
+        resourceId: user?._id?.toString() || null,
+        hospitalId: user?.hospital || null,
         outcome: "failure",
       });
 
+      return res.status(401).json({
+        success: false,
+        message: "Invalid credentials.",
+      });
+    }
+
+    // A rejected credential review must never allow first-login access.
+    if (user.credentialStatus === "rejected") {
       return res.status(403).json({
         success: false,
         message:
-          "Your account is not active. Complete your account setup and contact your hospital administrator.",
+          "Your professional credentials were rejected. Contact your hospital administrator.",
       });
     }
+
+    // --------------------------------------------------
+    // FIRST LOGIN: TEMPORARY PASSWORD
+    // --------------------------------------------------
+
+    if (user.mustChangePassword) {
+      const token = jwt.sign(
+        {
+          id: user._id,
+          tokenVersion: user.tokenVersion || 0,
+          purpose: "password_change",
+        },
+        process.env.JWT_SECRET,
+        { expiresIn: "10m" }
+      );
+
+      await writeAuditLog(req, {
+        action: "auth.temporary_password_login",
+        resourceType: "user",
+        resourceId: user._id.toString(),
+        hospitalId: user.hospital,
+        outcome: "success",
+      });
+
+      return res.status(200).json({
+        success: true,
+        requiresPasswordChange: true,
+        message: "Change your temporary password to continue.",
+        token,
+        user: publicUser(user),
+      });
+    }
+
+    // --------------------------------------------------
+    // NORMAL LOGIN
+    // --------------------------------------------------
+
+    if (!user.isActive) {
+      return res.status(403).json({
+        success: false,
+        message:
+          "Your account is awaiting professional credential verification or activation.",
+      });
+    }
+
+    const token = jwt.sign(
+      {
+        id: user._id,
+        role: user.role,
+        tokenVersion: user.tokenVersion || 0,
+        purpose: "access",
+      },
+      process.env.JWT_SECRET,
+      {
+        expiresIn: process.env.JWT_EXPIRES_IN || "8h",
+      }
+    );
 
     await writeAuditLog(req, {
       action: "auth.login_success",
@@ -152,21 +231,10 @@ exports.login = async (req, res, next) => {
       hospitalId: user.hospital,
     });
 
-    const token = jwt.sign(
-      {
-        id: user._id,
-        role: user.role,
-        tokenVersion: user.tokenVersion || 0,
-      },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_EXPIRES_IN || "8h",
-      }
-    );
-
     return res.status(200).json({
       success: true,
-      message: "Login successful",
+      requiresPasswordChange: false,
+      message: "Login successful.",
       token,
       user: publicUser(user),
     });
@@ -175,13 +243,12 @@ exports.login = async (req, res, next) => {
   }
 };
 
+
 // --------------------------------------------------
-// CREATE STAFF AND SEND INVITATION
+// CREATE STAFF ACCOUNT
 // --------------------------------------------------
 
 exports.createStaff = async (req, res, next) => {
-  let createdUser = null;
-
   try {
     if (!req.user.hospitalId) {
       return res.status(403).json({
@@ -211,9 +278,11 @@ exports.createStaff = async (req, res, next) => {
       });
     }
 
+    const normalizedEmail = value.email.trim().toLowerCase();
+
     const existingUser = await User.findOne({
-      email: value.email,
-    });
+      email: normalizedEmail,
+    }).select("_id");
 
     if (existingUser) {
       return res.status(409).json({
@@ -225,159 +294,173 @@ exports.createStaff = async (req, res, next) => {
     const firstName = value.firstName.trim();
     const lastName = value.lastName.trim();
 
-    // The account cannot be used until the invitation is completed.
-    const temporaryPassword = crypto.randomBytes(48).toString("hex");
+    // Extract passwords separately.
+    // Never include plaintext passwords in the user document.
+    const {
+      temporaryPassword,
+      confirmTemporaryPassword,
+      ...staffData
+    } = value;
+
+    // Hash the temporary password supplied by the administrator.
     const passwordHash = await bcrypt.hash(temporaryPassword, 12);
 
-    const invitationToken = crypto.randomBytes(32).toString("hex");
-    const invitationTokenHash = hashToken(invitationToken);
+    const createdUser = await User.create({
+      ...staffData,
 
-    const expiryHours = Math.max(
-      1,
-      Number(process.env.STAFF_INVITATION_EXPIRES_HOURS) || 24
-    );
-
-    const invitationExpiresAt = new Date(
-      Date.now() + expiryHours * 60 * 60 * 1000
-    );
-
-    const staffId = await generateStaffId(
-      req.user.hospitalId,
-      value.role
-    );
-
-    createdUser = await User.create({
-      ...value,
       firstName,
       lastName,
       name: `${firstName} ${lastName}`,
-      email: value.email,
+      email: normalizedEmail,
       role: value.role,
       hospital: req.user.hospitalId,
-      staffId,
+
+      // Staff ID is deliberately not assigned at creation.
       password: passwordHash,
+      mustChangePassword: true,
+      passwordSetAt: null,
       isActive: false,
       credentialStatus: "pending",
-      invitationTokenHash,
-      invitationExpiresAt,
-    });
-
-    const frontendUrl = process.env.FRONTEND_URL;
-
-    if (!frontendUrl) {
-      throw new Error("FRONTEND_URL is not configured.");
-    }
-
-    const invitationUrl =
-      `${frontendUrl.replace(/\/+$/, "")}/set-password?token=${invitationToken}`;
-
-    const emailContent = staffInvitationTemplate({
-      firstName,
-      role: value.role,
-      hospitalName: hospital.name,
-      invitationUrl,
-      expiresInHours: expiryHours,
-    });
-
-    await sendEmail({
-      to: value.email,
-      subject: emailContent.subject,
-      html: emailContent.html,
-      text: emailContent.text,
+      tokenVersion: 0,
     });
 
     await writeAuditLog(req, {
-      action: "staff.invitation_created",
+      action: "staff.account_created",
       resourceType: "user",
       resourceId: createdUser._id.toString(),
       metadata: {
-        staffId,
-        role: value.role,
+        role: createdUser.role,
+        email: createdUser.email,
+        staffId: null,
+        credentialStatus: "pending",
       },
     });
 
-    logger.info(`Staff invitation sent: ${staffId}`);
-
     return res.status(201).json({
       success: true,
-      message: "Staff account created and invitation email sent.",
+      message:
+        "Staff account created successfully. The staff member must use the temporary password supplied by the administrator for their first login.",
       data: publicUser(createdUser),
     });
   } catch (error) {
-    // If sending the invitation fails, remove the incomplete account.
-    if (createdUser) {
-      await User.deleteOne({ _id: createdUser._id }).catch(() => {});
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This email address is already registered.",
+      });
     }
 
     return next(error);
   }
 };
 
+
 // --------------------------------------------------
-// SET PASSWORD FROM INVITATION
+// CHANGE TEMPORARY PASSWORD
 // --------------------------------------------------
 
-exports.setPassword = async (req, res, next) => {
+exports.changePassword = async (req, res, next) => {
+  const session = await mongoose.startSession();
+
   try {
-    const { token, password } = req.body;
-
-    if (
-      typeof token !== "string" ||
-      typeof password !== "string" ||
-      token.length !== 64 ||
-      password.length < 8 ||
-      !/[!@#$%^&*(),.?":{}|<>]/.test(password)
-    ) {
-      return res.status(400).json({
+    if (req.authPurpose !== "password_change") {
+      return res.status(403).json({
         success: false,
-        message:
-          "A valid invitation token and password of at least 8 characters containing a special character are required.",
+        message: "A valid password-change session is required.",
       });
     }
 
-    const invitationTokenHash = hashToken(token);
+    const { error, value } = changePasswordSchema.validate(req.body);
 
-    const user = await User.findOne({
-      invitationTokenHash,
-      invitationExpiresAt: { $gt: new Date() },
-      passwordSetAt: null,
-    }).select("+invitationTokenHash +invitationExpiresAt");
-
-    if (!user) {
+    if (error) {
       return res.status(400).json({
         success: false,
-        message: "This invitation is invalid, expired or already used.",
+        message: error.details[0].message,
       });
     }
 
-    user.password = await bcrypt.hash(password, 12);
-    user.passwordSetAt = new Date();
+    const user = await User.findById(req.user.id).select("+password");
 
-    // Invalidate the invitation immediately after successful use.
-    user.invitationTokenHash = undefined;
-    user.invitationExpiresAt = undefined;
+    if (!user || !user.mustChangePassword) {
+      return res.status(400).json({
+        success: false,
+        message: "No temporary password change is pending.",
+      });
+    }
 
-    // Password setup alone does not approve professional credentials.
-    user.isActive = false;
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    const passwordMatches = await bcrypt.compare(
+      value.currentPassword,
+      user.password
+    );
 
-    await user.save();
+    if (!passwordMatches) {
+      return res.status(401).json({
+        success: false,
+        message: "Current password is incorrect.",
+      });
+    }
+
+    if (value.currentPassword === value.newPassword) {
+      return res.status(400).json({
+        success: false,
+        message: "Your new password must be different.",
+      });
+    }
+
+    const newPasswordHash = await bcrypt.hash(value.newPassword, 12);
+
+    await session.withTransaction(async () => {
+      const currentUser = await User.findById(user._id).session(session);
+
+      if (!currentUser || !currentUser.mustChangePassword) {
+        throw new Error("PASSWORD_CHANGE_ALREADY_COMPLETED");
+      }
+
+      currentUser.password = newPasswordHash;
+      currentUser.passwordSetAt = new Date();
+      currentUser.mustChangePassword = false;
+
+      // Revoke the temporary password-change token.
+      currentUser.tokenVersion = (currentUser.tokenVersion || 0) + 1;
+
+      await assignStaffIdIfEligible(currentUser, session);
+
+      // If credentials are still pending, account remains inactive.
+      await currentUser.save({ session });
+    });
+
+    const updatedUser = await User.findById(user._id);
 
     await writeAuditLog(req, {
-      action: "staff.password_setup_completed",
+      action: "staff.password_changed",
       resourceType: "user",
       resourceId: user._id.toString(),
       hospitalId: user.hospital,
-      outcome: "success",
+      metadata: {
+        staffId: updatedUser.staffId || null,
+        credentialStatus: updatedUser.credentialStatus,
+        isActive: updatedUser.isActive,
+      },
     });
 
     return res.status(200).json({
       success: true,
-      message:
-        "Password created successfully. Your hospital administrator must verify your professional credentials before you can log in.",
+      message: updatedUser.isActive
+        ? "Password changed and account activated. Please log in again."
+        : "Password changed successfully. Your account will become active after credential verification. Please log in again.",
+      user: publicUser(updatedUser),
     });
   } catch (error) {
+    if (error.message === "PASSWORD_CHANGE_ALREADY_COMPLETED") {
+      return res.status(409).json({
+        success: false,
+        message: "Your password has already been changed.",
+      });
+    }
+
     return next(error);
+  } finally {
+    await session.endSession();
   }
 };
 
@@ -388,6 +471,7 @@ exports.setPassword = async (req, res, next) => {
 exports.getUsers = async (req, res, next) => {
   try {
     const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+
     const limit = Math.min(
       Math.max(parseInt(req.query.limit, 10) || 10, 1),
       100
@@ -452,8 +536,7 @@ exports.getUsers = async (req, res, next) => {
       User.find(query)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
-        .limit(limit)
-        .lean(),
+        .limit(limit),
 
       User.countDocuments(query),
     ]);
@@ -581,6 +664,13 @@ exports.updateUser = async (req, res, next) => {
       data: publicUser(user),
     });
   } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This email address is already registered.",
+      });
+    }
+
     return next(error);
   }
 };
@@ -590,6 +680,8 @@ exports.updateUser = async (req, res, next) => {
 // --------------------------------------------------
 
 exports.reviewCredentials = async (req, res, next) => {
+  const session = await mongoose.startSession();
+
   try {
     if (!isValidId(req.params.id)) {
       return res.status(400).json({
@@ -607,40 +699,47 @@ exports.reviewCredentials = async (req, res, next) => {
       });
     }
 
-    const user = await User.findOne({
-      _id: req.params.id,
-      hospital: req.user.hospitalId,
-      role: { $in: ["doctor", "nurse"] },
+    let reviewedUser;
+
+    await session.withTransaction(async () => {
+      const user = await User.findOne({
+        _id: req.params.id,
+        hospital: req.user.hospitalId,
+        role: { $in: ["doctor", "nurse"] },
+      }).session(session);
+
+      if (!user) {
+        throw new Error("STAFF_NOT_FOUND");
+      }
+
+      user.credentialStatus = status;
+      user.credentialReviewedAt = new Date();
+      user.credentialReviewedBy = req.user.id;
+      user.credentialReviewNote =
+        typeof note === "string" ? note.trim().slice(0, 500) : "";
+
+      if (status === "rejected") {
+        user.isActive = false;
+      } else {
+        await assignStaffIdIfEligible(user, session);
+      }
+
+      // Invalidate existing sessions after a credential decision.
+      user.tokenVersion = (user.tokenVersion || 0) + 1;
+
+      await user.save({ session });
+
+      reviewedUser = user;
     });
-
-    if (!user) {
-      return res.status(404).json({
-        success: false,
-        message: "Staff member not found.",
-      });
-    }
-
-    user.credentialStatus = status;
-    user.credentialReviewedAt = new Date();
-    user.credentialReviewedBy = req.user.id;
-    user.credentialReviewNote =
-      typeof note === "string" ? note.trim().slice(0, 500) : "";
-
-    // Activation requires both completed password setup and approval.
-    user.isActive =
-      status === "verified" && Boolean(user.passwordSetAt);
-
-    user.tokenVersion = (user.tokenVersion || 0) + 1;
-
-    await user.save();
 
     await writeAuditLog(req, {
       action: `staff.credentials_${status}`,
       resourceType: "user",
-      resourceId: user._id.toString(),
+      resourceId: reviewedUser._id.toString(),
       metadata: {
-        staffId: user.staffId,
+        staffId: reviewedUser.staffId || null,
         status,
+        isActive: reviewedUser.isActive,
       },
     });
 
@@ -648,14 +747,23 @@ exports.reviewCredentials = async (req, res, next) => {
       success: true,
       message:
         status === "verified"
-          ? user.isActive
+          ? reviewedUser.isActive
             ? "Credentials verified and staff account activated."
-            : "Credentials verified. Staff must complete password setup before activation."
+            : "Credentials verified. Staff must change their temporary password before activation."
           : "Credentials rejected. Staff account remains inactive.",
-      data: publicUser(user),
+      data: publicUser(reviewedUser),
     });
   } catch (error) {
+    if (error.message === "STAFF_NOT_FOUND") {
+      return res.status(404).json({
+        success: false,
+        message: "Staff member not found.",
+      });
+    }
+
     return next(error);
+  } finally {
+    await session.endSession();
   }
 };
 
@@ -710,7 +818,7 @@ exports.deleteUser = async (req, res, next) => {
       resourceId: user._id.toString(),
       metadata: {
         role: user.role,
-        staffId: user.staffId,
+        staffId: user.staffId || null,
       },
     });
 
@@ -758,12 +866,13 @@ exports.reactivateUser = async (req, res, next) => {
 
     if (
       user.credentialStatus !== "verified" ||
-      !user.passwordSetAt
+      !user.passwordSetAt ||
+      user.mustChangePassword
     ) {
       return res.status(403).json({
         success: false,
         message:
-          "This staff member must complete password setup and credential verification before reactivation.",
+          "Staff must complete password setup and credential verification before reactivation.",
       });
     }
 
@@ -789,7 +898,7 @@ exports.reactivateUser = async (req, res, next) => {
       resourceType: "user",
       resourceId: user._id.toString(),
       metadata: {
-        staffId: user.staffId,
+        staffId: user.staffId || null,
       },
     });
 
@@ -831,13 +940,13 @@ exports.logout = async (req, res, next) => {
 };
 
 // --------------------------------------------------
-// LEGACY PUBLIC REGISTRATION
+// PUBLIC REGISTRATION DISABLED
 // --------------------------------------------------
 
 exports.register = async (req, res) => {
   return res.status(403).json({
     success: false,
     message:
-      "Public registration is disabled. Request an invitation from your hospital administrator.",
+      "Public registration is disabled. Contact your hospital administrator.",
   });
 };

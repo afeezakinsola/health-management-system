@@ -1,6 +1,10 @@
 
 const mongoose = require("mongoose");
 
+// --------------------------------------------------
+// ADDITIONAL CERTIFICATES
+// --------------------------------------------------
+
 const certificateSchema = new mongoose.Schema(
   {
     name: {
@@ -26,6 +30,10 @@ const certificateSchema = new mongoose.Schema(
   },
   { _id: true }
 );
+
+// --------------------------------------------------
+// USER SCHEMA
+// --------------------------------------------------
 
 const userSchema = new mongoose.Schema(
   {
@@ -87,10 +95,12 @@ const userSchema = new mongoose.Schema(
       index: true,
     },
 
+    // Assigned only after password setup and credential verification.
+    // Admin accounts can still receive their ID during initial setup.
     staffId: {
       type: String,
-      required: true,
       trim: true,
+      default: undefined,
     },
 
     isActive: {
@@ -101,6 +111,22 @@ const userSchema = new mongoose.Schema(
     tokenVersion: {
       type: Number,
       default: 0,
+    },
+
+    // --------------------------------------------------
+    // TEMPORARY PASSWORD AND FIRST LOGIN
+    // --------------------------------------------------
+
+    // True means the user must change their temporary password
+    // before accessing the normal application.
+    mustChangePassword: {
+      type: Boolean,
+      default: false,
+    },
+
+    // Records when the user successfully sets their own password.
+    passwordSetAt: {
+      type: Date,
     },
 
     // --------------------------------------------------
@@ -207,24 +233,6 @@ const userSchema = new mongoose.Schema(
     },
 
     // --------------------------------------------------
-    // INVITATION AND PASSWORD SETUP
-    // --------------------------------------------------
-
-    invitationTokenHash: {
-      type: String,
-      select: false,
-    },
-
-    invitationExpiresAt: {
-      type: Date,
-      select: false,
-    },
-
-    passwordSetAt: {
-      type: Date,
-    },
-
-    // --------------------------------------------------
     // PROFESSIONAL CREDENTIAL REVIEW
     // --------------------------------------------------
 
@@ -258,8 +266,7 @@ const userSchema = new mongoose.Schema(
 // NAME COMPATIBILITY
 // --------------------------------------------------
 
-// Existing parts of the application use user.name.
-// Keep it synchronized when firstName/lastName are supplied.
+// Keep user.name synchronized when firstName or lastName is supplied.
 userSchema.pre("validate", function () {
   if (this.firstName || this.lastName) {
     this.name = [this.firstName, this.lastName]
@@ -273,14 +280,24 @@ userSchema.pre("validate", function () {
 // INDEXES
 // --------------------------------------------------
 
-// A staff ID only needs to be unique within its hospital.
+// Staff IDs must be unique within a hospital,
+// but accounts without an assigned Staff ID are allowed.
 userSchema.index(
   { hospital: 1, staffId: 1 },
-  { unique: true }
+  {
+    unique: true,
+    partialFilterExpression: {
+      staffId: { $type: "string" },
+    },
+  }
 );
 
-// Helps retrieve staff belonging to a hospital by role.
-userSchema.index({ hospital: 1, role: 1, isActive: 1 });
+// Helps retrieve staff belonging to a hospital by role and status.
+userSchema.index({
+  hospital: 1,
+  role: 1,
+  isActive: 1,
+});
 
 module.exports =
   mongoose.models.User || mongoose.model("User", userSchema);
