@@ -1,27 +1,47 @@
 
 const mongoose = require("mongoose");
-const { MongoMemoryServer } = require("mongodb-memory-server");
-const auditAction = require("../middleware/auditAction");
+const { MongoMemoryReplSet } = require("mongodb-memory-server");
 
 let mongoServer;
 
+jest.setTimeout(90000);
+
 beforeAll(async () => {
-  mongoServer = await MongoMemoryServer.create({
-    instance: {
-      launchTimeout: 30000,
+  mongoServer = await MongoMemoryReplSet.create({
+    binary: {
+      version: "7.0.14",
     },
+    replSet: {
+      count: 1,
+      storageEngine: "wiredTiger",
+    },
+    instanceOpts: [
+      {
+        launchTimeout: 60000,
+      },
+    ],
   });
 
   await mongoose.connect(mongoServer.getUri());
-}, 60000);
+});
+
+beforeEach(async () => {
+  const collections = mongoose.connection.collections;
+
+  await Promise.all(
+    Object.values(collections).map((collection) =>
+      collection.deleteMany({})
+    )
+  );
+});
 
 afterAll(async () => {
-  // Allow outstanding audit writes to finish before closing MongoDB.
-  await auditAction.waitForAuditWrites();
-
-  await mongoose.disconnect();
+  if (mongoose.connection.readyState !== 0) {
+    await mongoose.connection.dropDatabase();
+    await mongoose.disconnect();
+  }
 
   if (mongoServer) {
     await mongoServer.stop();
   }
-}, 30000);
+});

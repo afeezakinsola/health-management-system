@@ -1,11 +1,13 @@
 
 const express = require("express");
 const router = express.Router();
+
 const auth = require("../middleware/authMiddleware");
 const authorize = require("../middleware/roleMiddleware");
 const upload = require("../middleware/uploadMiddleware");
 const idempotency = require("../middleware/idempotency");
 const auditAction = require("../middleware/auditAction");
+
 const {
   createPatient,
   getPatients,
@@ -13,7 +15,15 @@ const {
   exportPDF,
   deletePatient,
   updatePatient,
+  addPatientVisit,
 } = require("../controllers/patientController");
+
+/**
+ * @swagger
+ * tags:
+ *   name: Patients
+ *   description: Patient registration and clinical record management
+ */
 
 /**
  * @swagger
@@ -26,28 +36,45 @@ const {
  *     parameters:
  *       - in: query
  *         name: name
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *       - in: query
  *         name: gender
- *         schema: { type: string, enum: [male, female] }
+ *         schema:
+ *           type: string
+ *           enum: [male, female]
  *       - in: query
  *         name: diagnosis
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *       - in: query
  *         name: date
- *         schema: { type: string, format: date }
- *         description: Match a date contained in the patient's dateOfVisits array.
+ *         schema:
+ *           type: string
+ *           format: date
+ *         description: Filter patients by a recorded visit date.
  *       - in: query
  *         name: page
- *         schema: { type: integer, minimum: 1, default: 1 }
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           default: 1
  *       - in: query
  *         name: limit
- *         schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+ *         schema:
+ *           type: integer
+ *           minimum: 1
+ *           maximum: 100
+ *           default: 10
  *     responses:
  *       200:
  *         description: Paginated patient list.
+ *       400:
+ *         description: Invalid filter.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
  */
 router.get(
   "/",
@@ -57,47 +84,104 @@ router.get(
   getPatients
 );
 
-
 /**
  * @swagger
  * /api/v1/patients:
  *   post:
- *     summary: Register a patient
+ *     summary: Register a new patient
  *     tags: [Patients]
  *     security:
  *       - bearerAuth: []
  *     parameters:
  *       - in: header
  *         name: Idempotency-Key
- *         schema: { type: string }
  *         required: false
+ *         schema:
+ *           type: string
  *     requestBody:
  *       required: true
  *       content:
  *         multipart/form-data:
  *           schema:
  *             type: object
- *             required: [name, age, gender, diagnosis, treatment]
+ *             required:
+ *               - firstName
+ *               - lastName
+ *               - nin
+ *               - dob
+ *               - gender
+ *               - phone
+ *               - address
+ *               - stateOfOrigin
+ *               - lgaOfOrigin
+ *               - bloodGroup
+ *               - genotype
+ *               - diagnosis
+ *               - treatment
  *             properties:
- *               name: { type: string }
- *               age: { type: integer }
- *               gender: { type: string, enum: [male, female] }
+ *               firstName:
+ *                 type: string
+ *               middleName:
+ *                 type: string
+ *               lastName:
+ *                 type: string
+ *               nin:
+ *                 type: string
+ *                 example: "12345678901"
+ *               dob:
+ *                 type: string
+ *                 format: date
+ *                 example: "2000-05-15"
+ *               gender:
+ *                 type: string
+ *                 enum: [male, female]
+ *               email:
+ *                 type: string
+ *               phone:
+ *                 type: string
+ *               address:
+ *                 type: string
+ *               stateOfOrigin:
+ *                 type: string
+ *               lgaOfOrigin:
+ *                 type: string
+ *               bloodGroup:
+ *                 type: string
+ *                 enum: [A+, A-, B+, B-, AB+, AB-, O+, O-]
+ *               genotype:
+ *                 type: string
+ *                 enum: [AA, AS, AC, SS, SC, CC]
+ *               nextOfKin:
+ *                 type: string
+ *                 description: JSON string containing an array of next-of-kin objects.
  *               dateOfVisits:
- *                 type: array
- *                 items: { type: string, format: date }
- *               diagnosis: { type: string }
- *               treatment: { type: string }
- *               notes: { type: string }
+ *                 type: string
+ *                 description: JSON string containing an array of visit dates.
+ *               diagnosis:
+ *                 type: string
+ *               treatment:
+ *                 type: string
+ *               notes:
+ *                 type: string
+ *               vitals:
+ *                 type: string
+ *                 description: JSON string containing an array of vital readings.
  *               files:
  *                 type: array
- *                 items: { type: string, format: binary }
+ *                 items:
+ *                   type: string
+ *                   format: binary
  *     responses:
  *       201:
- *         description: Patient created.
+ *         description: Patient successfully registered. The initial clinical visit is also created.
  *       400:
  *         description: Validation error.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
+ *       409:
+ *         description: Patient with this NIN already exists.
  */
 router.post(
   "/",
@@ -109,13 +193,12 @@ router.post(
   createPatient
 );
 
-
 /**
  * @swagger
- * /api/v1/patients/{id}:
- *   get:
- *     summary: Get one patient's complete profile
- *     description: Returns the latest saved patient record for direct profile links and browser refreshes.
+ * /api/v1/patients/{id}/visits:
+ *   post:
+ *     summary: Record a new visit for an existing patient
+ *     description: Adds a separate clinical visit without overwriting previous visit history.
  *     tags: [Patients]
  *     security:
  *       - bearerAuth: []
@@ -123,7 +206,99 @@ router.post(
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         description: MongoDB patient ID.
+ *         schema:
+ *           type: string
+ *           example: "65f123456789abcdef123456"
+ *     requestBody:
+ *       required: true
+ *       content:
+ *         application/json:
+ *           schema:
+ *             type: object
+ *             properties:
+ *               visitDate:
+ *                 type: string
+ *                 format: date-time
+ *                 example: "2026-12-16"
+ *               diagnosis:
+ *                 type: string
+ *                 example: "Malaria"
+ *               treatment:
+ *                 type: string
+ *                 example: "Prescribed treatment"
+ *               notes:
+ *                 type: string
+ *                 example: "Patient returned for a follow-up."
+ *               vitals:
+ *                 type: array
+ *                 items:
+ *                   type: object
+ *                   properties:
+ *                     recordedAt:
+ *                       type: string
+ *                       format: date-time
+ *                     bloodPressure:
+ *                       type: string
+ *                       example: "120/80"
+ *                     weight:
+ *                       type: number
+ *                       example: 65
+ *                     height:
+ *                       type: number
+ *                       example: 170
+ *                     temperature:
+ *                       type: number
+ *                       example: 37.2
+ *                     pulse:
+ *                       type: number
+ *                       example: 78
+ *                     respiratoryRate:
+ *                       type: number
+ *                       example: 18
+ *                     bloodGlucose:
+ *                       type: number
+ *                     bloodGlucoseUnit:
+ *                       type: string
+ *                       enum: [mmol/L, mg/dL]
+ *                     oxygenSaturation:
+ *                       type: number
+ *                       example: 98
+ *     responses:
+ *       201:
+ *         description: New patient visit recorded successfully.
+ *       400:
+ *         description: Invalid patient ID or visit data.
+ *       401:
+ *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
+ *       404:
+ *         description: Patient not found.
+ */
+router.post(
+  "/:id/visits",
+  auth,
+  authorize("doctor", "nurse"),
+  auditAction("patient.visit_recorded", "patient"),
+  addPatientVisit
+);
+
+/**
+ * @swagger
+ * /api/v1/patients/{id}:
+ *   get:
+ *     summary: Get one patient's complete profile
+ *     description: Returns patient details, visit history and vital readings.
+ *     tags: [Patients]
+ *     security:
+ *       - bearerAuth: []
+ *     parameters:
+ *       - in: path
+ *         name: id
+ *         required: true
+ *         schema:
+ *           type: string
  *     responses:
  *       200:
  *         description: Patient profile retrieved.
@@ -131,10 +306,11 @@ router.post(
  *         description: Invalid patient ID.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
  *       404:
  *         description: Patient not found.
  */
-// Only doctors and nurses can view an individual patient.
 router.get(
   "/:id",
   auth,
@@ -143,12 +319,12 @@ router.get(
   getPatientById
 );
 
-
 /**
  * @swagger
  * /api/v1/patients/{id}:
  *   patch:
- *     summary: Update a patient
+ *     summary: Update patient personal and profile details
+ *     description: Updates demographic and contact information without changing clinical visit history.
  *     tags: [Patients]
  *     security:
  *       - bearerAuth: []
@@ -156,23 +332,28 @@ router.get(
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *     requestBody:
  *       required: true
  *       content:
  *         application/json:
- *           schema: { $ref: '#/components/schemas/PatientUpdate' }
+ *           schema:
+ *             $ref: '#/components/schemas/PatientUpdate'
  *     responses:
  *       200:
- *         description: Patient updated.
+ *         description: Patient updated successfully.
  *       400:
  *         description: Invalid ID or validation error.
  *       401:
  *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
  *       404:
  *         description: Patient not found.
+ *       409:
+ *         description: NIN already belongs to another patient.
  */
-// Only doctors and nurses can update patient records.
 router.patch(
   "/:id",
   auth,
@@ -181,13 +362,12 @@ router.patch(
   updatePatient
 );
 
-
 /**
  * @swagger
  * /api/v1/patients/{id}:
  *   delete:
  *     summary: Delete a patient
- *     description: Both doctors and nurses may delete patient records.
+ *     description: Only doctors can delete patient records.
  *     tags: [Patients]
  *     security:
  *       - bearerAuth: []
@@ -195,20 +375,20 @@ router.patch(
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *     responses:
  *       200:
- *         description: Patient deleted.
+ *         description: Patient deleted successfully.
  *       400:
  *         description: Invalid patient ID.
  *       401:
  *         description: Unauthorized.
  *       403:
- *         description: Role not permitted.
+ *         description: Access denied.
  *       404:
  *         description: Patient not found.
  */
-// Only doctors and nurses can delete patient records.
 router.delete(
   "/:id",
   auth,
@@ -217,12 +397,11 @@ router.delete(
   deletePatient
 );
 
-
 /**
  * @swagger
  * /api/v1/patients/{id}/export:
  *   get:
- *     summary: Export a patient record as PDF
+ *     summary: Export a patient's complete record as PDF
  *     tags: [Patients]
  *     security:
  *       - bearerAuth: []
@@ -230,17 +409,25 @@ router.delete(
  *       - in: path
  *         name: id
  *         required: true
- *         schema: { type: string }
+ *         schema:
+ *           type: string
  *     responses:
  *       200:
- *         description: PDF document.
+ *         description: Patient PDF generated successfully.
  *         content:
  *           application/pdf:
- *             schema: { type: string, format: binary }
+ *             schema:
+ *               type: string
+ *               format: binary
+ *       400:
+ *         description: Invalid patient ID.
+ *       401:
+ *         description: Unauthorized.
+ *       403:
+ *         description: Access denied.
  *       404:
  *         description: Patient not found.
  */
-// Only doctors and nurses can export patient records.
 router.get(
   "/:id/export",
   auth,
@@ -249,20 +436,4 @@ router.get(
   exportPDF
 );
 
-
 module.exports = router;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

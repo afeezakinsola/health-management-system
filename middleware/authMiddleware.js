@@ -119,13 +119,12 @@ module.exports = async (req, res, next) => {
         });
       }
 
-      // Normal application access requires an active account.
       if (!user.isActive) {
-        return res.status(403).json({
-          success: false,
-          message: "Your account is inactive or awaiting approval.",
-        });
-      }
+  return res.status(401).json({
+    success: false,
+    message: "Your account is inactive or awaiting approval.",
+  });
+}
     }
 
     // --------------------------------------------------

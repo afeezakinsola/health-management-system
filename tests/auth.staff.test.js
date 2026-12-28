@@ -5,11 +5,6 @@ const bcrypt = require("bcryptjs");
 process.env.JWT_SECRET = "test-jwt-secret";
 process.env.FRONTEND_URL = "http://localhost:5173";
 
-jest.mock("../utils/sendEmail", () =>
-  jest.fn().mockResolvedValue({ messageId: "test-message" })
-);
-
-const sendEmail = require("../utils/sendEmail");
 const app = require("../app");
 const User = require("../models/user");
 const Hospital = require("../models/hospital");
@@ -19,9 +14,10 @@ describe("Staff onboarding workflow", () => {
   let adminToken;
 
   const doctorEmail = "doctor-test@example.com";
-  const doctorPassword = "DoctorTest@123";
+  const temporaryPassword = "TempDoctor@123";
+  const permanentPassword = "DoctorTest@123";
 
-  beforeAll(async () => {
+  beforeEach(async () => {
     hospital = await Hospital.create({
       name: "Test Hospital",
       code: "TEST001",
@@ -44,11 +40,9 @@ describe("Staff onboarding workflow", () => {
       hospital: hospital._id,
       staffId: "ADM-TEST-001",
       isActive: true,
+      credentialStatus: "not_required",
     });
-  });
 
-  it("should create, onboard, approve and allow a doctor to log in", async () => {
-    // 1. Admin login
     const adminLogin = await request(app)
       .post("/api/v1/auth/login")
       .send({
@@ -57,22 +51,40 @@ describe("Staff onboarding workflow", () => {
       });
 
     expect(adminLogin.statusCode).toBe(200);
-
-    adminToken =
-      adminLogin.body.token || adminLogin.body.data?.token;
+    adminToken = adminLogin.body.token;
 
     expect(adminToken).toBeTruthy();
+  });
 
-    // 2. Admin creates doctor
+  it("should create, onboard, approve and activate a doctor", async () => {
+    // 1. Admin creates the doctor account.
     const createDoctor = await request(app)
       .post("/api/v1/auth/users")
       .set("Authorization", `Bearer ${adminToken}`)
-.send({
-  firstName: "Test",
-  lastName: "Doctor",
-  email: doctorEmail,
-  role: "doctor",
-});
+      .send({
+        firstName: "Test",
+        lastName: "Doctor",
+        email: doctorEmail,
+        role: "doctor",
+        temporaryPassword,
+        confirmTemporaryPassword: temporaryPassword,
+        nin: "12345678901",
+        dob: "1995-05-15",
+        gender: "male",
+        phone: "08012345678",
+        address: "Test Street, Lagos",
+        stateOfOrigin: "Lagos",
+        lgaOfOrigin: "Ikeja",
+        institution: "Test Medical University",
+        qualification: "MBBS",
+        graduationYear: 2020,
+        specialization: "General Medicine",
+        professionalBody: "Medical and Dental Council of Nigeria",
+        registrationNumber: "MDCN-TEST-001",
+        licenseExpiryDate: "2030-12-31",
+        dateEmployed: "2024-01-15",
+        additionalCertificates: [],
+      });
 
     expect(createDoctor.statusCode).toBe(201);
 
@@ -80,41 +92,42 @@ describe("Staff onboarding workflow", () => {
       createDoctor.body.data?.id || createDoctor.body.data?._id;
 
     expect(doctorId).toBeTruthy();
-    expect(sendEmail).toHaveBeenCalled();
+    expect(createDoctor.body.data.mustChangePassword).toBe(true);
+    expect(createDoctor.body.data.credentialStatus).toBe("pending");
+    expect(createDoctor.body.data.isActive).toBe(false);
 
-    // 3. Extract invitation token from the mocked email object.
-    const sentEmail = sendEmail.mock.calls[0][0];
-
-    const emailContent = [
-      sentEmail.html || "",
-      sentEmail.text || "",
-    ].join(" ");
-
-    const tokenMatch = emailContent.match(/token=([a-f0-9]{64})/);
-
-    expect(tokenMatch).toBeTruthy();
-
-    // 4. Doctor sets password
-    const setPassword = await request(app)
-      .post("/api/v1/auth/set-password")
-      .send({
-        token: tokenMatch[1],
-        password: doctorPassword,
-      });
-
-    expect(setPassword.statusCode).toBe(200);
-
-    // 5. Doctor cannot log in before admin approval
-    const loginBeforeApproval = await request(app)
+    // 2. Doctor logs in using the temporary password.
+    const temporaryLogin = await request(app)
       .post("/api/v1/auth/login")
       .send({
         email: doctorEmail,
-        password: doctorPassword,
+        password: temporaryPassword,
       });
 
-    expect(loginBeforeApproval.statusCode).toBe(403);
+    expect(temporaryLogin.statusCode).toBe(200);
+    expect(temporaryLogin.body.requiresPasswordChange).toBe(true);
 
-    // 6. Admin approves doctor's credentials
+    const passwordChangeToken = temporaryLogin.body.token;
+    expect(passwordChangeToken).toBeTruthy();
+
+    // 3. Doctor changes the temporary password.
+    const passwordChange = await request(app)
+      .post("/api/v1/auth/change-password")
+      .set("Authorization", `Bearer ${passwordChangeToken}`)
+      .send({
+        currentPassword: temporaryPassword,
+        newPassword: permanentPassword,
+      });
+
+    expect(passwordChange.statusCode).toBe(200);
+
+    const updatedDoctor = await User.findById(doctorId);
+
+    expect(updatedDoctor.mustChangePassword).toBe(false);
+    expect(updatedDoctor.passwordSetAt).toBeTruthy();
+    expect(updatedDoctor.isActive).toBe(false);
+
+    // 4. Admin verifies the doctor's professional credentials.
     const approval = await request(app)
       .patch(`/api/v1/auth/users/${doctorId}/credentials`)
       .set("Authorization", `Bearer ${adminToken}`)
@@ -125,16 +138,22 @@ describe("Staff onboarding workflow", () => {
 
     expect(approval.statusCode).toBe(200);
 
-    console.log("CREDENTIAL APPROVAL RESPONSE:", approval.statusCode, approval.body);
+    const approvedDoctor = await User.findById(doctorId);
 
-    // 7. Doctor can now log in
+    expect(approvedDoctor.credentialStatus).toBe("verified");
+    expect(approvedDoctor.isActive).toBe(true);
+    expect(approvedDoctor.staffId).toBeTruthy();
+
+    // 5. Doctor logs in using the permanent password.
     const doctorLogin = await request(app)
       .post("/api/v1/auth/login")
       .send({
         email: doctorEmail,
-        password: doctorPassword,
+        password: permanentPassword,
       });
 
     expect(doctorLogin.statusCode).toBe(200);
-  }, 30000);
+    expect(doctorLogin.body.requiresPasswordChange).toBe(false);
+    expect(doctorLogin.body.token).toBeTruthy();
+  }, 60000);
 });

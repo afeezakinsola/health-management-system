@@ -7,53 +7,37 @@ const PDFDocument = require("pdfkit");
 const {
   patientSchema,
   updatePatientSchema,
+  patientVisitSchema,
 } = require("../validations/patientValidation");
 
 const logger = require("../utils/logger");
 const redisClient = require("../config/redis");
 const { clearPatientCache } = require("../cache/patientCache");
 
-// Escape special regex characters in search terms.
 const escapeRegex = (value) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Validate MongoDB IDs.
 const validateMongoId = (id) => mongoose.isValidObjectId(id);
 
-// Get the authenticated user's hospital ID.
 const getHospitalId = (req) => req.user?.hospitalId;
 
-/*
-|--------------------------------------------------------------------------
-| DATE OF BIRTH AND AGE HELPERS
-|--------------------------------------------------------------------------
-*/
-
-// Calculate age using the patient's date of birth.
-// UTC date components prevent timezone-related birthday errors.
 const calculateAge = (dob) => {
   if (!dob) return undefined;
 
   const birthDate = new Date(dob);
 
-  if (Number.isNaN(birthDate.getTime())) {
-    return undefined;
-  }
+  if (Number.isNaN(birthDate.getTime())) return undefined;
 
   const today = new Date();
 
   let age = today.getUTCFullYear() - birthDate.getUTCFullYear();
 
-  const currentMonth = today.getUTCMonth();
-  const birthMonth = birthDate.getUTCMonth();
-
-  const currentDay = today.getUTCDate();
-  const birthDay = birthDate.getUTCDate();
-
-  // Reduce the age if the birthday has not happened this year.
   if (
-    currentMonth < birthMonth ||
-    (currentMonth === birthMonth && currentDay < birthDay)
+    today.getUTCMonth() < birthDate.getUTCMonth() ||
+    (
+      today.getUTCMonth() === birthDate.getUTCMonth() &&
+      today.getUTCDate() < birthDate.getUTCDate()
+    )
   ) {
     age--;
   }
@@ -61,13 +45,10 @@ const calculateAge = (dob) => {
   return age;
 };
 
-// Calculate BMI for each vital reading.
-// Weight must be in kilograms and height must be in centimetres.
-const calculateVitalBMI = (vitals = []) => {
-  return vitals.map((vital) => {
+const calculateVitalBMI = (vitals = []) =>
+  vitals.map((vital) => {
     const reading = { ...vital };
 
-    // Never trust a BMI value submitted by the frontend.
     delete reading.bmi;
 
     const weight = Number(reading.weight);
@@ -88,17 +69,13 @@ const calculateVitalBMI = (vitals = []) => {
 
     return reading;
   });
-};
 
-// Format DOB without shifting the date because of server timezone.
 const formatDateOnly = (value) => {
   if (!value) return "Not recorded";
 
   const date = new Date(value);
 
-  if (Number.isNaN(date.getTime())) {
-    return "Not recorded";
-  }
+  if (Number.isNaN(date.getTime())) return "Not recorded";
 
   return new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",
@@ -108,32 +85,20 @@ const formatDateOnly = (value) => {
   }).format(date);
 };
 
-// Prepare patient data for API responses.
-// Patients with DOB get a freshly calculated age.
-// Legacy patients without DOB keep their previously stored age.
 const serializePatient = (patient) => {
   const data = patient.toObject
     ? patient.toObject()
     : { ...patient };
 
   if (data.dob) {
-    const calculatedAge = calculateAge(data.dob);
+    const age = calculateAge(data.dob);
 
-    if (calculatedAge !== undefined) {
-      data.age = calculatedAge;
-    }
+    if (age !== undefined) data.age = age;
   }
 
   return data;
 };
 
-/*
-|--------------------------------------------------------------------------
-| REQUEST HELPERS
-|--------------------------------------------------------------------------
-*/
-
-// Parse JSON fields submitted through multipart/form-data.
 const parseArrayField = (value, fieldName) => {
   if (value === undefined || value === null || value === "") {
     return undefined;
@@ -162,7 +127,6 @@ const parseArrayField = (value, fieldName) => {
   throw new Error(`${fieldName} must be an array.`);
 };
 
-// Convert old singular visit date to the stored dateOfVisits array.
 const normalizeVisitDates = (data) => {
   const normalized = { ...data };
 
@@ -170,11 +134,9 @@ const normalizeVisitDates = (data) => {
     try {
       const parsed = JSON.parse(normalized.dateOfVisits);
 
-      if (!Array.isArray(parsed)) {
-        throw new Error();
-      }
-
-      normalized.dateOfVisits = parsed;
+      normalized.dateOfVisits = Array.isArray(parsed)
+        ? parsed
+        : [normalized.dateOfVisits];
     } catch {
       normalized.dateOfVisits = [normalized.dateOfVisits];
     }
@@ -189,14 +151,6 @@ const normalizeVisitDates = (data) => {
   return normalized;
 };
 
-/*
-|--------------------------------------------------------------------------
-| PATIENT ID GENERATOR
-|--------------------------------------------------------------------------
-*/
-
-// Generate the next patient ID for a hospital.
-// Atomic increment prevents duplicate sequence numbers.
 const generatePatientId = async (hospitalId) => {
   try {
     const counter = await PatientSequence.findOneAndUpdate(
@@ -211,7 +165,6 @@ const generatePatientId = async (hospitalId) => {
 
     return `PAT-${String(counter.sequence).padStart(6, "0")}`;
   } catch (error) {
-    // Handle two requests creating the first counter simultaneously.
     if (error.code === 11000) {
       const counter = await PatientSequence.findOneAndUpdate(
         { hospital: hospitalId },
@@ -247,26 +200,21 @@ exports.createPatient = async (req, res, next) => {
 
     const input = { ...req.body };
 
-    // Never accept hospital ownership or patient ID from the client.
     delete input.hospital;
     delete input.patientId;
     delete input.attachments;
     delete input.files;
-
-    // Age is calculated by the backend, never supplied by the client.
     delete input.age;
 
     if (typeof input.gender === "string") {
       input.gender = input.gender.trim().toLowerCase();
     }
 
-    // Parse nested multipart fields.
     input.nextOfKin = parseArrayField(input.nextOfKin, "nextOfKin");
     input.vitals = parseArrayField(input.vitals, "vitals");
 
     const normalizedInput = normalizeVisitDates(input);
 
-    // Generate the compatibility full name.
     normalizedInput.name = [
       normalizedInput.firstName,
       normalizedInput.middleName,
@@ -287,12 +235,6 @@ exports.createPatient = async (req, res, next) => {
       });
     }
 
-      // Calculate BMI for every vital reading submitted during registration.
-      if (value.vitals && value.vitals.length > 0) {
-      value.vitals = calculateVitalBMI(value.vitals);
-      }
-
-    // Check whether this NIN already exists in this hospital.
     const existingPatient = await Patient.findOne({
       hospital: hospitalId,
       nin: value.nin,
@@ -311,18 +253,31 @@ exports.createPatient = async (req, res, next) => {
       ? req.files.map((file) => file.path)
       : [];
 
-      const patient = await Patient.create({
-  ...value,
-  hospital: hospitalId,
-  patientId,
-  attachments: files,
-});
+    const initialVisitDate =
+      value.dateOfVisits?.[0] || new Date();
 
-// Make the new patient's MongoDB ID available to the audit middleware.
-// This allows the creation log to identify the exact patient.
-res.locals.auditResourceId = patient._id.toString();
+    const initialVitals = calculateVitalBMI(value.vitals || []);
 
-await clearPatientCache();
+    const initialVisit = {
+      visitDate: initialVisitDate,
+      diagnosis: value.diagnosis,
+      treatment: value.treatment,
+      notes: value.notes || "",
+      vitals: initialVitals,
+    };
+
+    const patient = await Patient.create({
+      ...value,
+      hospital: hospitalId,
+      patientId,
+      vitals: initialVitals,
+      visits: [initialVisit],
+      attachments: files,
+    });
+
+    res.locals.auditResourceId = patient._id.toString();
+
+    await clearPatientCache();
 
     logger.info(`Patient created: ${patient.patientId}`);
 
@@ -376,7 +331,6 @@ exports.getPatients = async (req, res, next) => {
       100
     );
 
-    // Every patient search is restricted to the authenticated hospital.
     const query = { hospital: hospitalId };
 
     if (name) {
@@ -393,10 +347,11 @@ exports.getPatients = async (req, res, next) => {
     }
 
     if (diagnosis) {
-      query.diagnosis = {
-        $regex: escapeRegex(String(diagnosis)),
-        $options: "i",
-      };
+      query.$or = [
+        ...(query.$or || []),
+        { diagnosis: { $regex: escapeRegex(String(diagnosis)), $options: "i" } },
+        { "visits.diagnosis": { $regex: escapeRegex(String(diagnosis)), $options: "i" } },
+      ];
     }
 
     if (date) {
@@ -414,40 +369,39 @@ exports.getPatients = async (req, res, next) => {
       const end = new Date(start);
       end.setDate(end.getDate() + 1);
 
-      query.dateOfVisits = {
-        $elemMatch: { $gte: start, $lt: end },
-      };
+      query.$or = [
+        ...(query.$or || []),
+        { dateOfVisits: { $elemMatch: { $gte: start, $lt: end } } },
+        { "visits.visitDate": { $gte: start, $lt: end } },
+      ];
     }
 
-    // Include hospital ID in cache key to prevent cross-hospital data leaks.
     const cacheKey = `patients:${String(hospitalId)}:${JSON.stringify({
       ...req.query,
       page: pageNumber,
       limit: limitNumber,
     })}`;
 
-    // Redis is an optional performance layer.
-// If unavailable, continue with MongoDB.
-let cachedData = null;
+    let cachedData = null;
 
-if (redisClient.isReady) {
-  try {
-    cachedData = await redisClient.get(cacheKey);
-  } catch (error) {
-    logger.warn(`Patient cache read failed: ${error.message}`);
-  }
-}
+    if (redisClient.isReady) {
+      try {
+        cachedData = await redisClient.get(cacheKey);
+      } catch (error) {
+        logger.warn(`Patient cache read failed: ${error.message}`);
+      }
+    }
 
-if (cachedData) {
-  try {
-    return res.status(200).json({
-      source: "redis-cache",
-      ...JSON.parse(cachedData),
-    });
-  } catch (error) {
-    logger.warn(`Patient cache data is invalid: ${error.message}`);
-  }
-}
+    if (cachedData) {
+      try {
+        return res.status(200).json({
+          source: "redis-cache",
+          ...JSON.parse(cachedData),
+        });
+      } catch (error) {
+        logger.warn(`Patient cache data is invalid: ${error.message}`);
+      }
+    }
 
     const total = await Patient.countDocuments(query);
 
@@ -456,7 +410,6 @@ if (cachedData) {
       .skip((pageNumber - 1) * limitNumber)
       .limit(limitNumber);
 
-    // Calculate age before putting the response into Redis.
     const patientData = patients.map(serializePatient);
 
     const response = {
@@ -469,16 +422,15 @@ if (cachedData) {
       data: patientData,
     };
 
-    // Cache the response only when Redis is ready.
-if (redisClient.isReady) {
-  try {
-    await redisClient.set(cacheKey, JSON.stringify(response), {
-      EX: 60,
-    });
-  } catch (error) {
-    logger.warn(`Patient cache write failed: ${error.message}`);
-  }
-}
+    if (redisClient.isReady) {
+      try {
+        await redisClient.set(cacheKey, JSON.stringify(response), {
+          EX: 60,
+        });
+      } catch (error) {
+        logger.warn(`Patient cache write failed: ${error.message}`);
+      }
+    }
 
     return res.status(200).json(response);
   } catch (error) {
@@ -534,6 +486,258 @@ exports.getPatientById = async (req, res, next) => {
 
 /*
 |--------------------------------------------------------------------------
+| ADD A NEW VISIT
+|--------------------------------------------------------------------------
+*/
+
+exports.addPatientVisit = async (req, res, next) => {
+  try {
+    const hospitalId = getHospitalId(req);
+    const { id } = req.params;
+
+    if (!validateMongoId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid patient ID.",
+      });
+    }
+
+    if (!hospitalId || !validateMongoId(String(hospitalId))) {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is not assigned to a valid hospital.",
+      });
+    }
+
+    const input = { ...req.body };
+
+    if (Array.isArray(input.vitals)) {
+      input.vitals = input.vitals.map((vital) => {
+        const reading = { ...vital };
+        delete reading.bmi;
+        return reading;
+      });
+    }
+
+    const { error, value } = patientVisitSchema.validate(input, {
+      abortEarly: true,
+      convert: true,
+    });
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: error.details[0].message,
+      });
+    }
+
+    const patient = await Patient.findOne({
+      _id: id,
+      hospital: hospitalId,
+    });
+
+    if (!patient) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient not found.",
+      });
+    }
+
+    // Preserve the existing clinical history of older records
+    // that do not yet have a visits array.
+    if (!patient.visits || patient.visits.length === 0) {
+      const hasLegacyHistory =
+        patient.diagnosis ||
+        patient.treatment ||
+        patient.notes ||
+        (patient.vitals && patient.vitals.length > 0) ||
+        (patient.dateOfVisits && patient.dateOfVisits.length > 0);
+
+      if (hasLegacyHistory) {
+        patient.visits.push({
+          visitDate:
+            patient.dateOfVisits?.[patient.dateOfVisits.length - 1] ||
+            patient.createdAt ||
+            new Date(),
+          diagnosis: patient.diagnosis || "",
+          treatment: patient.treatment || "",
+          notes: patient.notes || "",
+          vitals: patient.vitals || [],
+        });
+      }
+    }
+
+    const visitDate = value.visitDate || new Date();
+    const newVitals = calculateVitalBMI(value.vitals || []);
+
+    const visit = {
+      visitDate,
+      diagnosis: value.diagnosis || "",
+      treatment: value.treatment || "",
+      notes: value.notes || "",
+      vitals: newVitals,
+    };
+
+    patient.visits.push(visit);
+
+    // Maintain compatibility with older frontend/API fields.
+    patient.dateOfVisits = patient.dateOfVisits || [];
+    patient.dateOfVisits.push(visitDate);
+
+    patient.vitals = patient.vitals || [];
+    patient.vitals.push(...newVitals);
+
+    patient.diagnosis = visit.diagnosis;
+    patient.treatment = visit.treatment;
+    patient.notes = visit.notes;
+
+    await patient.save();
+    await clearPatientCache();
+
+    logger.info(`New visit recorded for patient: ${patient.patientId}`);
+
+    return res.status(201).json({
+      success: true,
+      message: "Patient visit recorded successfully.",
+      data: serializePatient(patient),
+    });
+  } catch (error) {
+    return next(error);
+  }
+};
+
+/*
+|--------------------------------------------------------------------------
+| UPDATE PATIENT PROFILE
+|--------------------------------------------------------------------------
+*/
+
+
+
+exports.updatePatient = async (req, res, next) => {
+  try {
+    const hospitalId = getHospitalId(req);
+    const { id } = req.params;
+
+    if (!validateMongoId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid patient ID.",
+      });
+    }
+
+    if (!hospitalId || !validateMongoId(String(hospitalId))) {
+      return res.status(403).json({
+        success: false,
+        message: "Your account is not assigned to a valid hospital.",
+      });
+    }
+
+    const input = { ...req.body };
+
+    // Remove fields that cannot be changed through profile updates.
+    delete input.hospital;
+    delete input.patientId;
+    delete input.age;
+    delete input.visits;
+    delete input.vitals;
+    delete input.dateOfVisit;
+    delete input.dateOfVisits;
+    delete input.diagnosis;
+    delete input.treatment;
+    delete input.notes;
+
+    if (typeof input.gender === "string") {
+      input.gender = input.gender.trim().toLowerCase();
+    }
+
+    // Parse nextOfKin only when it was supplied.
+    if (input.nextOfKin !== undefined) {
+      input.nextOfKin = parseArrayField(
+        input.nextOfKin,
+        "nextOfKin"
+      );
+    }
+
+    const { error, value } = updatePatientSchema.validate(input, {
+      abortEarly: true,
+      convert: true,
+    });
+
+    if (error) {
+      return res.status(400).json({
+        success: false,
+        message: error.details[0].message,
+      });
+    }
+
+    const patient = await Patient.findOne({
+      _id: id,
+      hospital: hospitalId,
+    });
+
+    if (!patient) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient not found.",
+      });
+    }
+
+    if (value.nin && value.nin !== patient.nin) {
+      const existingPatient = await Patient.findOne({
+        hospital: hospitalId,
+        nin: value.nin,
+        _id: { $ne: patient._id },
+      }).select("_id");
+
+      if (existingPatient) {
+        return res.status(409).json({
+          success: false,
+          message: "This NIN is already registered to another patient.",
+        });
+      }
+    }
+
+    Object.assign(patient, value);
+
+    // Rebuild the full name when name fields change.
+    if (
+      value.firstName !== undefined ||
+      value.middleName !== undefined ||
+      value.lastName !== undefined
+    ) {
+      patient.name = [
+        patient.firstName,
+        patient.middleName,
+        patient.lastName,
+      ]
+        .filter(Boolean)
+        .join(" ");
+    }
+
+    await patient.save();
+    await clearPatientCache();
+
+    logger.info(`Patient updated: ${patient.patientId}`);
+
+    return res.status(200).json({
+      success: true,
+      message: "Patient updated successfully.",
+      data: serializePatient(patient),
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        message: "This NIN is already registered to another patient.",
+      });
+    }
+
+    return next(error);
+  }
+};
+/*
+|--------------------------------------------------------------------------
 | DELETE PATIENT
 |--------------------------------------------------------------------------
 */
@@ -583,149 +787,9 @@ exports.deletePatient = async (req, res, next) => {
 
 /*
 |--------------------------------------------------------------------------
-| UPDATE PATIENT
-|--------------------------------------------------------------------------
-*/
-
-
-exports.updatePatient = async (req, res, next) => {
-  try {
-    const hospitalId = getHospitalId(req);
-
-    if (!validateMongoId(req.params.id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid patient ID.",
-      });
-    }
-
-    if (!hospitalId || !validateMongoId(String(hospitalId))) {
-      return res.status(403).json({
-        success: false,
-        message: "Your account is not assigned to a valid hospital.",
-      });
-    }
-
-    const input = { ...req.body };
-
-    // Prevent changing ownership or generated identifiers.
-    delete input.hospital;
-    delete input.patientId;
-
-    // Age is derived from DOB, not accepted from the client.
-    delete input.age;
-
-    if (typeof input.gender === "string") {
-      input.gender = input.gender.trim().toLowerCase();
-    }
-
-    input.nextOfKin = parseArrayField(input.nextOfKin, "nextOfKin");
-    input.vitals = parseArrayField(input.vitals, "vitals");
-
-    const normalizedInput = normalizeVisitDates(input);
-
-    const { error, value } = updatePatientSchema.validate(
-      normalizedInput,
-      {
-        abortEarly: true,
-        convert: true,
-      }
-    );
-
-    if (error) {
-      return res.status(400).json({
-        success: false,
-        message: error.details[0].message,
-      });
-    }
-
-    const patient = await Patient.findOne({
-      _id: req.params.id,
-      hospital: hospitalId,
-    });
-
-    if (!patient) {
-      return res.status(404).json({
-        success: false,
-        message: "Patient not found.",
-      });
-    }
-
-    // Check whether the new NIN belongs to another patient
-    // in this same hospital.
-    if (value.nin && value.nin !== patient.nin) {
-      const existingPatient = await Patient.findOne({
-        hospital: hospitalId,
-        nin: value.nin,
-        _id: { $ne: patient._id },
-      }).select("_id");
-
-      if (existingPatient) {
-        return res.status(409).json({
-          success: false,
-          message: "This NIN is already registered to another patient.",
-        });
-      }
-    }
-
-        // Calculate BMI for new readings before appending them.
-        // Existing vital history is never overwritten.
-          const newVitals = value.vitals
-           ? calculateVitalBMI(value.vitals)
-            : [];
-
-          delete value.vitals;
-    // Update ordinary fields, including NIN when supplied.
-    Object.assign(patient, value);
-
-    // If DOB is supplied, remove the old stored age.
-    // The API will calculate the current age from the new DOB.
-    if (value.dob !== undefined) {
-      patient.age = undefined;
-    }
-
-    // Rebuild the compatibility full name if name components change.
-    if (
-      value.firstName !== undefined ||
-      value.middleName !== undefined ||
-      value.lastName !== undefined
-    ) {
-      patient.name = [
-        patient.firstName,
-        patient.middleName,
-        patient.lastName,
-      ]
-        .filter(Boolean)
-        .join(" ");
-    }
-
-    if (newVitals && newVitals.length > 0) {
-      patient.vitals.push(...newVitals);
-    }
-
-    await patient.save();
-
-    await clearPatientCache();
-
-    logger.info(`Patient updated: ${patient.patientId}`);
-
-    return res.status(200).json({
-      success: true,
-      message: "Patient updated successfully.",
-      data: serializePatient(patient),
-    });
-  } catch (error) {
-    return next(error);
-  }
-};
-
-
-/*
-|--------------------------------------------------------------------------
 | EXPORT PATIENT PDF
 |--------------------------------------------------------------------------
 */
-
 
 exports.exportPDF = async (req, res, next) => {
   try {
@@ -767,10 +831,7 @@ exports.exportPDF = async (req, res, next) => {
 
     doc.pipe(res);
 
-    doc.fontSize(18).text("Patient Record", {
-      underline: true,
-    });
-
+    doc.fontSize(18).text("Patient Record", { underline: true });
     doc.moveDown();
 
     const age = patient.dob
@@ -785,103 +846,44 @@ exports.exportPDF = async (req, res, next) => {
     doc.text(`Gender: ${patient.gender || "Not recorded"}`);
     doc.text(`Phone: ${patient.phone || "Not recorded"}`);
 
-    doc.text(
-      `Visit dates: ${
-        (patient.dateOfVisits || [])
-          .map((date) => new Date(date).toLocaleDateString())
-          .join(", ") || "Not recorded"
-      }`
-    );
-
     doc.moveDown();
+    doc.fontSize(14).text("Clinical Visit History");
 
-    doc.fontSize(14).text("Medical Information");
+    const visits = patient.visits?.length
+      ? patient.visits
+      : [{
+          visitDate: patient.dateOfVisits?.[0],
+          diagnosis: patient.diagnosis,
+          treatment: patient.treatment,
+          notes: patient.notes,
+          vitals: patient.vitals,
+        }];
 
-    doc.fontSize(12);
-    doc.text(`Diagnosis: ${patient.diagnosis || "Not recorded"}`);
-    doc.text(`Treatment: ${patient.treatment || "Not recorded"}`);
-    doc.text(`Notes: ${patient.notes || "None"}`);
+    visits.forEach((visit, index) => {
+      doc.moveDown();
+      doc.fontSize(12).text(`Visit ${index + 1}`);
+      doc.fontSize(10);
 
-    doc.moveDown();
+      doc.text(`Date: ${formatDateOnly(visit.visitDate)}`);
+      doc.text(`Diagnosis: ${visit.diagnosis || "Not recorded"}`);
+      doc.text(`Treatment: ${visit.treatment || "Not recorded"}`);
+      doc.text(`Notes: ${visit.notes || "None"}`);
 
-    doc.fontSize(14).text("Vital Signs History");
-    doc.fontSize(10);
-
-    if (patient.vitals && patient.vitals.length > 0) {
-      patient.vitals.forEach((vital, index) => {
+      (visit.vitals || []).forEach((vital, vitalIndex) => {
         doc.moveDown(0.5);
-        doc.fontSize(11).text(`Reading ${index + 1}`);
-        doc.fontSize(10);
-
-        doc.text(
-          `Recorded: ${
-            vital.recordedAt
-              ? new Date(vital.recordedAt).toLocaleString()
-              : "Not recorded"
-          }`
-        );
-
-        doc.text(
-          `Blood pressure: ${vital.bloodPressure || "Not recorded"}`
-        );
-
-        doc.text(
-          `Weight: ${
-            vital.weight !== undefined
-              ? `${vital.weight} kg`
-              : "Not recorded"
-          }`
-        );
-
-        doc.text(
-          `Height: ${
-            vital.height !== undefined
-              ? `${vital.height} cm`
-              : "Not recorded"
-          }`
-        );
-
-        doc.text(
-          `BMI: ${vital.bmi ?? "Not calculated"}`
-        );
-
-        doc.text(
-          `Temperature: ${
-            vital.temperature !== undefined
-              ? `${vital.temperature} °C`
-              : "Not recorded"
-          }`
-        );
-
+        doc.text(`Vital reading ${vitalIndex + 1}`);
+        doc.text(`Recorded: ${vital.recordedAt ? new Date(vital.recordedAt).toLocaleString() : "Not recorded"}`);
+        doc.text(`Blood pressure: ${vital.bloodPressure || "Not recorded"}`);
+        doc.text(`Weight: ${vital.weight ?? "Not recorded"} kg`);
+        doc.text(`Height: ${vital.height ?? "Not recorded"} cm`);
+        doc.text(`BMI: ${vital.bmi ?? "Not calculated"}`);
+        doc.text(`Temperature: ${vital.temperature ?? "Not recorded"} °C`);
         doc.text(`Pulse: ${vital.pulse ?? "Not recorded"} bpm`);
-
-        doc.text(
-          `Respiratory rate: ${
-            vital.respiratoryRate !== undefined
-              ? `${vital.respiratoryRate} breaths/min`
-              : "Not recorded"
-          }`
-        );
-
-        doc.text(
-          `Blood glucose: ${
-            vital.bloodGlucose !== undefined
-              ? `${vital.bloodGlucose} ${vital.bloodGlucoseUnit || ""}`
-              : "Not recorded"
-          }`
-        );
-
-        doc.text(
-          `Oxygen saturation (SpO2): ${
-            vital.oxygenSaturation !== undefined
-              ? `${vital.oxygenSaturation}%`
-              : "Not recorded"
-          }`
-        );
+        doc.text(`Respiratory rate: ${vital.respiratoryRate ?? "Not recorded"} breaths/min`);
+        doc.text(`Blood glucose: ${vital.bloodGlucose ?? "Not recorded"} ${vital.bloodGlucoseUnit || ""}`);
+        doc.text(`Oxygen saturation: ${vital.oxygenSaturation ?? "Not recorded"}%`);
       });
-    } else {
-      doc.text("No vital readings recorded.");
-    }
+    });
 
     doc.end();
   } catch (error) {

@@ -229,8 +229,9 @@ describe("CarePulse Patient API", () => {
     });
   });
 
-  describe("Patient updates and vital signs", () => {
-    it("should update patient information", async () => {
+
+  describe("Patient updates and visit history", () => {
+    it("should update patient personal and profile information", async () => {
       const createResponse = await request(app)
         .post("/api/v1/patients")
         .set("Authorization", `Bearer ${doctor.token}`)
@@ -242,28 +243,36 @@ describe("CarePulse Patient API", () => {
         .patch(`/api/v1/patients/${patient._id}`)
         .set("Authorization", `Bearer ${doctor.token}`)
         .send({
-          diagnosis: "Typhoid fever",
-          treatment: "Prescribed treatment",
+          address: "25 New Street, Lagos",
+          phone: "08098765432",
         });
 
       expect(response.statusCode).toBe(200);
 
       const updatedPatient = extractPatient(response.body);
-      expect(updatedPatient.diagnosis).toBe("Typhoid fever");
+
+      expect(updatedPatient.address).toBe("25 New Street, Lagos");
+      expect(updatedPatient.phone).toBe("08098765432");
     });
 
-    it("should append new vital readings instead of replacing previous readings", async () => {
+    it("should record a new visit without deleting previous visit history", async () => {
       const createResponse = await request(app)
         .post("/api/v1/patients")
         .set("Authorization", `Bearer ${doctor.token}`)
         .send(validPatient());
 
+      expect(createResponse.statusCode).toBe(201);
+
       const patient = extractPatient(createResponse.body);
 
-      const response = await request(app)
-        .patch(`/api/v1/patients/${patient._id}`)
+      const visitResponse = await request(app)
+        .post(`/api/v1/patients/${patient._id}/visits`)
         .set("Authorization", `Bearer ${doctor.token}`)
         .send({
+          visitDate: new Date().toISOString(),
+          diagnosis: "Typhoid fever",
+          treatment: "Prescribed treatment",
+          notes: "Patient returned for another consultation.",
           vitals: [
             {
               bloodPressure: "125/80",
@@ -275,13 +284,65 @@ describe("CarePulse Patient API", () => {
           ],
         });
 
-      expect(response.statusCode).toBe(200);
+      expect(visitResponse.statusCode).toBe(201);
 
-      const updatedPatient = extractPatient(response.body);
+      const getResponse = await request(app)
+        .get(`/api/v1/patients/${patient._id}`)
+        .set("Authorization", `Bearer ${doctor.token}`);
 
-      expect(updatedPatient.vitals).toHaveLength(2);
-      expect(updatedPatient.vitals[1].weight).toBe(72);
-      expect(updatedPatient.vitals[0].weight).toBe(70);
+      expect(getResponse.statusCode).toBe(200);
+
+      const updatedPatient = extractPatient(getResponse.body);
+
+      expect(updatedPatient.visits).toHaveLength(2);
+
+      expect(updatedPatient.visits[0].diagnosis)
+        .toBe("Malaria infection");
+
+      expect(updatedPatient.visits[1].diagnosis)
+        .toBe("Typhoid fever");
+
+      expect(updatedPatient.visits[1].vitals).toHaveLength(1);
+      expect(updatedPatient.visits[1].vitals[0].weight).toBe(72);
+    });
+
+    it("should preserve previous vital readings when a new visit is recorded", async () => {
+      const createResponse = await request(app)
+        .post("/api/v1/patients")
+        .set("Authorization", `Bearer ${doctor.token}`)
+        .send(validPatient());
+
+      const patient = extractPatient(createResponse.body);
+
+      const visitResponse = await request(app)
+        .post(`/api/v1/patients/${patient._id}/visits`)
+        .set("Authorization", `Bearer ${doctor.token}`)
+        .send({
+          diagnosis: "Follow-up consultation",
+          treatment: "Continue monitoring",
+          vitals: [
+            {
+              bloodPressure: "125/80",
+              weight: 72,
+              height: 175,
+              temperature: 37,
+              pulse: 80,
+            },
+          ],
+        });
+
+      expect(visitResponse.statusCode).toBe(201);
+
+      const getResponse = await request(app)
+        .get(`/api/v1/patients/${patient._id}`)
+        .set("Authorization", `Bearer ${doctor.token}`);
+
+      const updatedPatient = extractPatient(getResponse.body);
+
+      expect(updatedPatient.visits).toHaveLength(2);
+
+      expect(updatedPatient.visits[0].vitals[0].weight).toBe(70);
+      expect(updatedPatient.visits[1].vitals[0].weight).toBe(72);
     });
   });
 

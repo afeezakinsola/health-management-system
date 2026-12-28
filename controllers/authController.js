@@ -141,19 +141,24 @@ exports.login = async (req, res, next) => {
     const user = await User.findOne({ email }).select("+password");
 
     if (!user || !(await bcrypt.compare(password, user.password))) {
-      await writeAuditLog(req, {
-        action: "auth.login_failed",
-        resourceType: "user",
-        resourceId: user?._id?.toString() || null,
-        hospitalId: user?.hospital || null,
-        outcome: "failure",
-      });
+  await writeAuditLog(req, {
+    action: "auth.login_failed",
+    resourceType: "user",
+    resourceId: user?._id?.toString() || null,
+    hospitalId: user?.hospital || null,
+    outcome: "failure",
+    metadata: {
+      targetAccountName: user?.name || null,
+      targetAccountRole: user?.role || null,
+      targetStaffId: user?.staffId || null,
+    },
+  });
 
-      return res.status(401).json({
-        success: false,
-        message: "Invalid credentials.",
-      });
-    }
+  return res.status(401).json({
+    success: false,
+    message: "Invalid credentials.",
+  });
+}
 
     // A rejected credential review must never allow first-login access.
     if (user.credentialStatus === "rejected") {
@@ -201,12 +206,11 @@ exports.login = async (req, res, next) => {
     // --------------------------------------------------
 
     if (!user.isActive) {
-      return res.status(403).json({
-        success: false,
-        message:
-          "Your account is awaiting professional credential verification or activation.",
-      });
-    }
+  return res.status(403).json({
+    success: false,
+    message: "Your account is not active.",
+  });
+}
 
     const token = jwt.sign(
       {
@@ -284,6 +288,12 @@ exports.createStaff = async (req, res, next) => {
       email: normalizedEmail,
     }).select("_id");
 
+    console.log("STAFF EMAIL CHECK:", {
+  email: normalizedEmail,
+  existingUserFound: Boolean(existingUser),
+  existingUserId: existingUser?._id?.toString() || null,
+});
+
     if (existingUser) {
       return res.status(409).json({
         success: false,
@@ -343,6 +353,11 @@ exports.createStaff = async (req, res, next) => {
       data: publicUser(createdUser),
     });
   } catch (error) {
+    console.log("STAFF CREATE ERROR:", {
+  code: error.code,
+  keyPattern: error.keyPattern,
+  keyValue: error.keyValue,
+});
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
