@@ -28,5 +28,7 @@ jobs:
         timeout-minutes: 5
 
       - name: Run automated tests
-        run: npm test -- --runInBand
+        run: npm test -- --runInBand --forceExit
         timeout-minutes: 10
+        env:
+          JWT_SECRET: carepulse-ci-only-test-secret-do-not-use-in-production
